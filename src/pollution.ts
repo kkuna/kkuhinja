@@ -36,7 +36,7 @@ const inspect = async (pack: Pack, repo: Repo): Promise<Violation[]> => {
   const [local, committed] = await Promise.all([
     changes(repo.path),
     // Already committed on this branch. Names only: a document about reviews may be the product's.
-    base ? git(repo.path, ["diff", "--name-only", "-z", "--diff-filter=A", `${base}...HEAD`]) : null,
+    base ? git(repo.path, ["diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", `${base}...HEAD`]) : null,
   ]);
   for (const change of local) {
     // Files the repo already tracks are the client's own.

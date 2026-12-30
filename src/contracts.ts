@@ -51,14 +51,14 @@ const checkPin = async (pack: Pack, pin: WatchedFile): Promise<PinStatus> => {
     return { pin, state: "unavailable", detail, blob: null, commit: null };
   }
   const { blob, commit } = await currentBlob(repo, pin.ref, pin.file);
-  if (!commit) return { pin, state: "unavailable", detail: `ref ${pin.ref} not found`, blob, commit };
+  if (!commit && pin.ref !== "WORKTREE") return { pin, state: "missing", detail: `ref ${pin.ref} not found`, blob, commit };
   if (!blob) return { pin, state: "missing", detail: `gone from ${pin.ref}`, blob, commit };
   if (blob === pin.pinned_blob) return { pin, state: "ok", detail: "", blob, commit };
-  const log = /^[0-9a-f]{4,64}$/i.test(pin.pinned_commit ?? "")
-    ? await git(repo.path, ["log", "--format=%h %s", "-3", "--no-show-signature", "--end-of-options", `${pin.pinned_commit}..${commit}`, "--", pin.file])
+  const log = commit && /^[0-9a-f]{4,64}$/i.test(pin.pinned_commit ?? "")
+    ? await git(repo.path, ["log", "--format=%h %s", "-3", "--end-of-options", `${pin.pinned_commit}..${commit}`, "--", pin.file])
     : null;
   const why = log?.ok && log.out ? log.out.split("\n").map((line) => truncate(oneLine(line), 90)).join("; ") : "";
-  return { pin, state: "drifted", detail: `${pin.pinned_commit ?? "?"} -> ${commit}${why ? `: ${why}` : ""}`, blob, commit };
+  return { pin, state: "drifted", detail: `${pin.pinned_commit ?? "?"} -> ${pin.ref === "WORKTREE" ? "the file on disk" : commit}${why ? `: ${why}` : ""}`, blob, commit };
 };
 
 export const checkPins = (pack: Pack): Promise<PinStatus[]> =>

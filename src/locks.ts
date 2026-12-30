@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { openDatabase } from "./memory.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { openDatabase, transaction } from "./db.ts";
 import { parseFileRef, repoOf } from "./pack.ts";
-import type { Pack, Result } from "./types.ts";
+import type { Pack, Repo, Result } from "./types.ts";
 import { dataDir, plural, readText, Refusal, tilde } from "./util.ts";
 
 // One SQLite file for the machine. Finding an overlapping claim and adding a new one has to be a
@@ -45,7 +46,7 @@ const DEFAULT_TTL_MINUTES = 30;
 const lockFile = (): string => path.join(dataDir(), "locks.sqlite");
 
 const processStart = (pid: number): string | null => {
-  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
   return ps.status === 0 && ps.stdout.trim() ? ps.stdout.trim() : null;
 };
 
@@ -56,7 +57,9 @@ const isDead = (pid: number, started: string | null): boolean => {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
   }
-  return started !== null && processStart(pid) !== started;
+  const now = started === null ? null : processStart(pid);
+  // Not being able to read it says nothing about whose it is.
+  return now !== null && now !== started;
 };
 
 const SHELLS = /^-?(?:sh|bash|zsh|fish|dash|env|sudo|npx|npm|make|timeout)$/;
@@ -95,6 +98,7 @@ export const currentOwner = (explicit?: string): Owner => {
 
 interface Row {
   id: number;
+  pack: string;
   repo: string;
   checkout: string;
   paths: string;
@@ -117,28 +121,37 @@ const fromRow = (row: Row): Lock => ({
 });
 
 /** Runs `use` in one write transaction, after dropping claims that ended or whose holder died. */
-const transact = <A>(use: (db: ReturnType<typeof openDatabase>, dropped: number) => A): A => {
+const transact = <A>(use: (db: DatabaseSync, dropped: number) => A): A => {
   const db = openDatabase(lockFile(), SCHEMA);
   try {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const rows = db.prepare("SELECT * FROM locks").all() as unknown as Row[];
-      const over = rows.filter(
+    return transaction(db, "write", () => {
+      const over = allRows(db).filter(
         (row) => row.expires_at <= Date.now() || (row.pid !== null && isDead(row.pid, row.pid_started)) || !fs.existsSync(row.checkout),
       );
       const drop = db.prepare("DELETE FROM locks WHERE id = ?");
       for (const row of over) drop.run(row.id);
-      const result = use(db, over.length);
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+      return use(db, over.length);
+    });
   } finally {
     db.close();
   }
 };
+
+const allRows = (db: DatabaseSync): Row[] => db.prepare("SELECT * FROM locks ORDER BY id").all() as unknown as Row[];
+
+/** Claims in this pack's name, or by another pack on a checkout they share. */
+const locksOf = (db: DatabaseSync, pack: Pack): Lock[] =>
+  allRows(db)
+    .filter((row) => row.pack === pack.id || pack.repos.some((repo) => repo.path === row.checkout))
+    .map(fromRow);
+
+/** `./src/` and `src` are one place. The root is the empty path. */
+const cleanPath = (file: string): string => {
+  const clean = path.posix.normalize(file).replace(/^\/+|\/+$/g, "");
+  return clean === "." ? "" : clean;
+};
+/** Any path that is the root makes the claim one on everything. */
+const prefixes = (files: string[]): string[] => (files.includes("") ? [] : [...new Set(files)].sort());
 
 /** Claims made with a v1 pack's own `bin/lock`, read from its locks folder. */
 const foreignLocks = (pack: Pack): Lock[] => {
@@ -160,7 +173,7 @@ const foreignLocks = (pack: Pack): Lock[] => {
           id: 0,
           repo: repo.id,
           checkout: repo.configuredPath,
-          paths: Array.isArray(raw.paths) ? raw.paths.map(String) : [],
+          paths: Array.isArray(raw.paths) ? prefixes(raw.paths.map((file) => cleanPath(String(file)))) : [],
           owner: String(raw.holder ?? name),
           task: raw.ticket ? String(raw.ticket) : null,
           pid: null,
@@ -176,7 +189,7 @@ const foreignLocks = (pack: Pack): Lock[] => {
 
 export const activeLocks = (pack: Pack): Lock[] => {
   const own = fs.existsSync(lockFile())
-    ? transact((db) => (db.prepare("SELECT * FROM locks WHERE pack = ? ORDER BY id").all(pack.id) as unknown as Row[]).map(fromRow))
+    ? transact((db) => locksOf(db, pack))
     : [];
   return [...own, ...foreignLocks(pack)];
 };
@@ -195,11 +208,17 @@ export const describeLock = (lock: Lock): string => {
   return `${lock.repo}: ${what} in ${tilde(lock.checkout)}, held by ${shortOwner(lock.owner)}${lock.task ? ` for ${lock.task}` : ""}, ${minutes} min left`;
 };
 
+/** Whether two spellings that differ in case are one file there, as on most Macs. */
+const foldsCase = (repo: Pick<Repo, "commonDir">): boolean =>
+  repo.commonDir !== null && fs.existsSync(path.join(repo.commonDir, "head")) && !fs.readdirSync(repo.commonDir).includes("head");
+
 /** Other people's claims that touch `paths` of the caller's checkout of `repo`. */
-export const conflictsWith = (locks: Lock[], repo: { id: string; path: string }, paths: string[], owner: Owner): Lock[] =>
-  locks.filter(
-    (lock) => lock.repo === repo.id && lock.checkout === repo.path && lock.owner !== owner.id && pathsOverlap(lock.paths, paths),
+export const conflictsWith = (locks: Lock[], repo: Pick<Repo, "path" | "commonDir">, paths: string[], owner: Owner): Lock[] => {
+  const fold = foldsCase(repo) ? (files: string[]) => files.map((file) => file.toLowerCase()) : (files: string[]) => files;
+  return locks.filter(
+    (lock) => lock.checkout === repo.path && lock.owner !== owner.id && pathsOverlap(fold(lock.paths), fold(paths)),
   );
+};
 
 export interface AcquireInput {
   repo?: string | undefined;
@@ -216,16 +235,13 @@ export const acquire = (pack: Pack, input: AcquireInput): Result => {
   if (!repo.exists) throw new Refusal(`${id} is not on this machine`, "clone it, then kk setup");
   const ttl = input.ttlMinutes ?? DEFAULT_TTL_MINUTES;
   if (!(ttl > 0 && ttl <= 24 * 60)) throw new Refusal("--ttl is in minutes, up to a day", "kk lock acquire --ttl 30");
-  const paths = [
-    ...new Set((input.paths ?? []).map((file) => parseFileRef(pack, file.startsWith(`${id}:`) ? file : `${id}:${file}`).file)),
-  ].filter(Boolean);
-  // `.` is the whole checkout.
-  const whole = (input.paths ?? []).length > 0 && paths.length === 0;
+  const paths = prefixes(
+    (input.paths ?? []).map((file) => parseFileRef(pack, file.startsWith(`${id}:`) ? file : `${id}:${file}`).file),
+  );
   const owner = currentOwner(input.owner);
   const lock = transact((db) => {
-    const rows = db.prepare("SELECT * FROM locks WHERE pack = ? AND repo = ?").all(pack.id, id) as unknown as Row[];
-    const locks = [...rows.map(fromRow), ...foreignLocks(pack)];
-    const [conflict] = conflictsWith(locks, repo, whole ? [] : paths, owner);
+    const held = locksOf(db, pack);
+    const [conflict] = conflictsWith([...held, ...foreignLocks(pack)], repo, paths, owner);
     if (conflict) {
       throw new Refusal(
         `locked: ${describeLock(conflict)}`,
@@ -235,8 +251,8 @@ export const acquire = (pack: Pack, input: AcquireInput): Result => {
       );
     }
     // Asking again for the same paths renews the claim.
-    const key = JSON.stringify(paths.toSorted());
-    db.prepare("DELETE FROM locks WHERE pack = ? AND repo = ? AND checkout = ? AND owner = ? AND paths = ?").run(pack.id, id, repo.path, owner.id, key);
+    const key = JSON.stringify(paths);
+    db.prepare("DELETE FROM locks WHERE checkout = ? AND owner = ? AND paths = ?").run(repo.path, owner.id, key);
     const expiresAt = Date.now() + ttl * 60_000;
     const added = db
       .prepare("INSERT INTO locks (pack, repo, checkout, paths, owner, task, pid, pid_started, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -257,8 +273,7 @@ export const release = (pack: Pack, input: { repo?: string | undefined; paths?: 
       lock.paths.every((held) => named.some(({ repo, file }) => repo.id === lock.repo && (held === file || held.startsWith(`${file}/`)))));
   const owner = currentOwner(input.owner);
   const { released, others } = transact((db) => {
-    const locks = (db.prepare("SELECT * FROM locks WHERE pack = ?").all(pack.id) as unknown as Row[])
-      .map(fromRow)
+    const locks = locksOf(db, pack)
       .filter(covers)
       .filter((lock) => (!input.repo || lock.repo === input.repo) && (input.id === undefined || lock.id === input.id));
     // Forcing needs a target, so that it cannot sweep away everybody's claims by accident.

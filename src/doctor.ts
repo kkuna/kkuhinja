@@ -187,7 +187,7 @@ export const diagnose = async (pack: Pack, options: { agentlog?: boolean } = {})
   const state: Finding = !pack.registered
     ? { level: "warn", area: "pack", text: "not registered: kk register lets its repos find it and approves its commands" }
     : !pack.trusted
-      ? { level: "warn", area: "pack", text: "its verify commands changed since kk register" }
+      ? { level: "warn", area: "pack", text: "its verify commands changed since kk register, or this is another clone" }
       : { level: "ok", area: "pack", text: `registered at ${tilde(pack.root)}` };
   return [
     state,

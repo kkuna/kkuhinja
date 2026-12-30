@@ -79,11 +79,11 @@ A check is a command, or an object with `run` and any of these:
 | Field | Meaning |
 |---|---|
 | `files` | Globs for what `{files}` expands to. Default: the stack's source files. Only changed files are passed |
-| `when` | Run only if a changed file matches |
+| `when` | Run only if a changed file matches, deleted and renamed ones included |
 | `mode` | `full` leaves it out of `--fast`; `fast` runs it only there |
 | `warn_only` | Report a failure without failing |
 | `fail_on: "changed-files"` | Fail only when the output names a changed file, for a repo with old errors |
-| `expect_stdout_file` | The output must equal this file, for generated files |
+| `expect_stdout_file` | The output must equal this file, for generated files. Only newlines at the end may differ |
 | `timeout_s` | Default 900 |
 
 `{base_ref}` is the remote's default branch.
@@ -108,7 +108,7 @@ In a later file, `null` removes a check.
 }]
 ```
 
-**Commands need approval.** `kk verify` lists commands nobody approved and stops. `kk register` lists a pack's check commands and approves exactly those. If one changes, `kk verify` refuses until you register again.
+**Commands need approval.** `kk verify` lists commands nobody approved and stops. `kk register` lists a pack's check commands and approves exactly those. If one changes, or you work in another clone, `kk verify` refuses until you register again. Git worktrees of an approved clone need nothing.
 
 ## Accounts
 

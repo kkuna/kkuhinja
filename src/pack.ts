@@ -38,11 +38,11 @@ export const packAt = (dir: string): string | null => {
   return isPackDir(dir) ? dir : null;
 };
 
-const walkUp = (start: string): string | null => {
+/** The nearest pack at or above `start`, looking no higher than `top`. */
+const walkUp = (start: string, top = path.parse(start).root): string | null => {
   for (let dir = start; ; dir = path.dirname(dir)) {
     const found = packAt(dir);
-    if (found) return found;
-    if (path.dirname(dir) === dir) return null;
+    if (found || dir === top || path.dirname(dir) === dir) return found;
   }
 };
 
@@ -54,7 +54,12 @@ const packId = (config: WorkspaceConfig, root: string, mode: Pack["mode"]): stri
       path.basename(mode === "in-repo" ? path.dirname(root) : root),
   );
 
-export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<Pack> => {
+export const loadPack = async (
+  rootInput: string,
+  cwd = process.cwd(),
+  /** Go by the id the pack has now, not the one it was registered under. */
+  options: { ownId?: boolean } = {},
+): Promise<Pack> => {
   const root = realpath(rootInput);
   const base = readJson<WorkspaceConfig>(path.join(root, "workspace.json"));
   if (!base) {
@@ -70,7 +75,7 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
     readJson(path.join(root, "workspace.local.json")) ??
     (home ? readJson(path.join(home, "workspace.local.json")) : null);
   const mode = path.basename(root) === IN_REPO_DIR ? "in-repo" : "sidecar";
-  const id = registered?.id ?? packId(base, root, mode);
+  const id = options.ownId || !registered ? packId(base, root, mode) : registered.id;
   // Machine-local settings for a pack whose own files should stay as they are.
   const override = readJson(path.join(configDir(), "overrides", `${id}.json`));
   const config = deepMerge(deepMerge(base, local), override);
@@ -111,6 +116,7 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
       configuredPath,
       exists: checkout !== null,
       commonDir: checkout?.commonDir ?? null,
+      otherClone: false,
       config: repo,
     };
   };
@@ -122,9 +128,15 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
     const known = await Promise.all(
       repos.map(async (repo) => remoteOf({ config }, repo) ?? registered?.entry.remotes?.[repo.id] ?? (repo.exists ? await originOf(repo.path) : null)),
     );
-    const clones = remote === null ? [] : repos.filter((_repo, index) => known[index] === remote);
-    if (clones.length === 1) Object.assign(clones[0]!, { path: here.toplevel, commonDir: here.commonDir, exists: true });
+    const clones = repos.filter(
+      (repo, index) => registered?.entry.repos[repo.id] === here.commonDir || (remote !== null && known[index] === remote),
+    );
+    if (clones.length === 1) Object.assign(clones[0]!, { path: here.toplevel, commonDir: here.commonDir, exists: true, otherClone: true });
   }
+  // A remote finds the pack, but anyone can write one into a folder: approval is per clone.
+  const packClone = (await checkoutAt(root))?.commonDir ?? null;
+  const needed = [packClone, ...repos.filter((repo) => repo.otherClone).map((repo) => repo.commonDir)];
+  const approvedHere = needed.every((dir) => dir === null || registered?.entry.clones?.includes(dir));
   return {
     id,
     root,
@@ -133,7 +145,7 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
     clientClean: config.client_clean ?? (mode === "sidecar" || config.pollution_policy !== undefined),
     registered: registered !== null,
     commands,
-    trusted: registered?.entry.commands === commands,
+    trusted: registered?.entry.commands === commands && approvedHere,
     approved: registered?.entry.listing ?? [],
     config,
     repos,
@@ -157,20 +169,21 @@ export const findPackRoot = async ({ pack, cwd = process.cwd() }: Where): Promis
     throw new Refusal(`no pack named or located at ${pack}`, "kk list shows the registered packs");
   }
   const start = realpath(cwd);
-  const own = walkUp(start) ?? (await packRootFor(registry, start));
+  const checkout = await checkoutAt(start);
+  const own = (checkout ? walkUp(start, checkout.toplevel) : walkUp(start)) ?? (await packRootFor(registry, start));
   if (own) return own;
 
+  // Someone standing in a repository is asking about that one. A pack further up, or the thread's
+  // project, counts only if it covers it.
+  const covers = async (root: string | null): Promise<boolean> =>
+    root !== null && (checkout === null || (await loadPack(root, start)).currentRepo !== null);
+  const above = checkout ? walkUp(path.dirname(checkout.toplevel)) : null;
+  if (await covers(above)) return above!;
   const projectRoot = process.env.T3CODE_PROJECT_ROOT;
   if (projectRoot && fs.existsSync(projectRoot)) {
     const project = realpath(projectRoot);
-    const inTask =
-      process.env.T3CODE_WORKTREE_PATH !== undefined &&
-      isInside(start, realpath(process.env.T3CODE_WORKTREE_PATH));
-    // Someone standing in an unrelated repository is not asking about the thread's project.
-    if (isInside(start, project) || inTask || !(await checkoutAt(start))) {
-      const found = packAt(project) ?? (await packRootFor(registry, project));
-      if (found) return found;
-    }
+    const found = packAt(project) ?? (await packRootFor(registry, project));
+    if (await covers(found)) return found!;
   }
   throw new Refusal(
     `no pack covers ${tilde(start)}`,

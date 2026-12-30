@@ -136,6 +136,13 @@ export const handler = (defaultPack?: string): ((method: string, params: Args) =
       if (!tool) throw new RpcError(INVALID_PARAMS, `unknown tool ${name}`);
       const args = isRecord(params.arguments) ? params.arguments : {};
       const reply = (body: string, isError: boolean) => ({ content: [{ type: "text", text: body }], isError });
+      const missing = tool.required?.find((key) => args[key] === undefined);
+      if (missing) return reply(`refused: ${name} needs ${missing}\nnext: pass it`, true);
+      const wrong = Object.entries(args).find(([key, value]) => {
+        const type = (tool.properties[key] as { type?: string } | undefined)?.type;
+        return (type === "string" && typeof value !== "string") || (type === "boolean" && typeof value !== "boolean");
+      });
+      if (wrong) return reply(`refused: ${wrong[0]} must be a ${(tool.properties[wrong[0]] as { type: string }).type}\nnext: call ${name} again with one`, true);
       const extra = Object.keys(args).find((key) => !(key in tool.properties));
       if (extra) return reply(`refused: ${name} takes no ${extra}\nnext: use ${Object.keys(tool.properties).join(", ")}`, true);
       try {

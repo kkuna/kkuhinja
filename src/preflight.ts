@@ -72,6 +72,14 @@ const topicOf = (brief: Brief): string => {
   return `${brief.title} ${goal.slice(0, 600)}`;
 };
 
+/** The command that checks the same repos this preflight was about, from wherever it is run. */
+const verifyCommand = (task: string | null, brief: Brief | null, repos: Repo[]): string => {
+  const ids = repos.map((repo) => repo.id);
+  if (task && brief && brief.repos.join() === ids.join()) return `kk verify ${task}`;
+  if (task) return ["kk verify", task, ...ids.map((id) => `--repo ${id}`)].join(" ");
+  return ["kk verify", ...ids.slice(0, 1), ...ids.slice(1).map((id) => `--repo ${id}`)].join(" ");
+};
+
 export const preflight = async (pack: Pack, options: PreflightOptions = {}): Promise<Result> => {
   const { task, brief, repos } = readTarget(pack, options.target, options.repos);
   const shown = repos.length > 0 ? repos : pack.repos;
@@ -128,7 +136,7 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
     locks,
     conflicts,
     decisions: recalled.items,
-    verify: ["kk verify", task ?? (repos.length === 1 ? repos[0]!.id : "")].join(" ").trim(),
+    verify: verifyCommand(task, brief, repos),
     text: "",
   };
   data.text = render(pack, data, repos, options.compact ?? false);
@@ -149,7 +157,7 @@ const render = (pack: Pack, data: PreflightData, repos: Repo[], compact: boolean
 
   out.push(`pack ${pack.id} (${pack.mode}) at ${tilde(pack.root)}${data.task ? `, task ${data.task}` : ""}`);
   if (!pack.registered) out.push("not registered: kk verify will not run its commands until kk register");
-  else if (!pack.trusted) out.push("its verify commands changed since kk register: read them, then register again");
+  else if (!pack.trusted) out.push("its verify commands changed since kk register, or this is another clone: kk verify lists them for approval");
   for (const repo of data.repos) {
     if (!repo.status) {
       out.push(`${repo.id}: MISSING at ${tilde(repo.path)} (${repo.error})`);

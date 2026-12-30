@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
+import { openDatabase, transaction } from "./db.ts";
 import { checkoutAt, normalizeRemote, originOf } from "./git.ts";
 import type { Pack, PackMode, Repo, WorkspaceConfig } from "./types.ts";
 import { configDir, isInside, readJson, realpath, Refusal, tilde, writeJson } from "./util.ts";
@@ -16,6 +17,8 @@ export interface RegistryEntry {
   /** Their remotes, by repo id, and the pack's own: another clone is the same repo. */
   remotes?: Record<string, string>;
   packRemote?: string | null;
+  /** Common dir of every clone the commands were approved for. A remote is only a claim. */
+  clones?: string[];
   /** Digest of the commands the pack had when it was registered. `verify` runs no others. */
   commands: string;
   /** Those commands as they were listed, to point out what changed later. */
@@ -77,25 +80,24 @@ export const remoteOf = (pack: Pick<Pack, "config">, repo: Pick<Repo, "id" | "co
   return normalizeRemote(repo.config.remote ?? (org ? `${org}/${repo.id}` : ""));
 };
 
+/** Changes the registry while holding its write lock: two agents may register at the same moment. */
+const updateRegistry = (change: (registry: Registry) => void): void => {
+  const db = openDatabase(path.join(configDir(), "registry.lock"), "");
+  try {
+    transaction(db, "write", () => {
+      const registry = readRegistry();
+      change(registry);
+      writeJson(registryFile(), registry);
+    });
+  } finally {
+    db.close();
+  }
+};
+
 export const registerPack = async (pack: Pack, listing: string[]): Promise<RegistryEntry> => {
-  const registry = readRegistry();
-  const taken = registry.packs[pack.id];
   const checkout = await checkoutAt(pack.root);
   const prefix = checkout ? path.relative(checkout.toplevel, pack.root) : "";
   const packRemote = checkout ? await originOf(checkout.toplevel) : null;
-  const sameRepo =
-    taken !== undefined &&
-    taken.prefix === prefix &&
-    ((packRemote !== null && taken.packRemote === packRemote) || (checkout !== null && taken.commonDir === checkout.commonDir));
-  if (taken && !sameRepo && taken.root !== pack.root && readJson(path.join(taken.root, "workspace.json"))) {
-    throw new Refusal(
-      `a pack named ${pack.id} is already registered at ${tilde(taken.root)}`,
-      `give this one another "id" in its workspace.json, or run kk unregister ${pack.id}`,
-    );
-  }
-  for (const [id, entry] of Object.entries(registry.packs)) {
-    if (entry.root === pack.root && id !== pack.id) delete registry.packs[id];
-  }
   const remotes = await Promise.all(
     pack.repos.map(async (repo) => [repo.id, remoteOf(pack, repo) ?? (repo.exists ? await originOf(repo.path) : null)] as const),
   );
@@ -109,23 +111,45 @@ export const registerPack = async (pack: Pack, listing: string[]): Promise<Regis
     ),
     remotes: Object.fromEntries(remotes.flatMap(([id, remote]) => (remote ? [[id, remote]] : []))),
     packRemote,
+    clones: [],
     commands: pack.commands,
     listing,
     registeredAt: new Date().toISOString(),
   };
-  registry.packs[pack.id] = entry;
-  writeJson(registryFile(), registry);
+  updateRegistry((registry) => {
+    const taken = registry.packs[pack.id];
+    const sameRepo =
+      taken !== undefined &&
+      taken.prefix === prefix &&
+      ((packRemote !== null && taken.packRemote === packRemote) || (checkout !== null && taken.commonDir === checkout.commonDir));
+    if (taken && !sameRepo && taken.root !== pack.root && readJson(path.join(taken.root, "workspace.json"))) {
+      throw new Refusal(
+        `a pack named ${pack.id} is already registered at ${tilde(taken.root)}`,
+        `give this one another "id" in its workspace.json, or run kk unregister ${pack.id}`,
+      );
+    }
+    for (const [id, other] of Object.entries(registry.packs)) {
+      if (other.root === pack.root && id !== pack.id) delete registry.packs[id];
+    }
+    const own = [entry.commonDir, ...pack.repos.map((repo) => repo.commonDir)].filter((dir) => dir !== null);
+    entry.clones = [...new Set([...(sameRepo || taken?.root === pack.root ? (taken.clones ?? []) : []), ...own])];
+    for (const repo of pack.repos) {
+      // The clone the pack points at stays the one it is found by.
+      const known = taken?.repos[repo.id];
+      if (repo.otherClone && known) entry.repos[repo.id] = known;
+    }
+    registry.packs[pack.id] = entry;
+  });
   return entry;
 };
 
-export const unregisterPack = (id: string): void => {
-  const registry = readRegistry();
-  if (!registry.packs[id]) {
-    throw new Refusal(`no pack named ${id} is registered`, "kk list shows the registered packs");
-  }
-  delete registry.packs[id];
-  writeJson(registryFile(), registry);
-};
+export const unregisterPack = (id: string): void =>
+  updateRegistry((registry) => {
+    if (!registry.packs[id]) {
+      throw new Refusal(`no pack named ${id} is registered`, "kk list shows the registered packs");
+    }
+    delete registry.packs[id];
+  });
 
 /** The one registered pack that `dir` belongs to: by repository, or as the folder around the pack. */
 export const packRootFor = async (registry: Registry, dir: string): Promise<string | null> => {

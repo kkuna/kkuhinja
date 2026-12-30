@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, test } from "node:test";
 import { changedFiles, changes, defaultRef, normalizeRemote } from "../src/git.ts";
 import { findPackRoot, loadPack, openPack, parseFileRef } from "../src/pack.ts";
 import { register } from "../src/init-setup.ts";
+import { decide, recentDecisions } from "../src/memory.ts";
+import { readRegistry } from "../src/registry.ts";
 import { globMatch, Refusal, stripAnsi, visible } from "../src/util.ts";
 import { kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
@@ -100,13 +103,17 @@ test("a moved or second clone is the same repo, and is the one worked on", async
   sh(dir, "clone", "-q", api, second);
   sh(second, "remote", "set-url", "origin", url);
   const there = await openPack({ cwd: second });
-  assert.deepEqual([there.id, there.currentRepo, there.repos[0]!.path], ["shop-factory", "api", second]);
+  assert.deepEqual([there.id, there.currentRepo, there.repos[0]!.path, there.trusted], ["shop-factory", "api", second, false]);
+  await register(root, second);
+  assert.equal((await openPack({ cwd: second })).trusted, true);
+  assert.equal((await openPack({ cwd: api })).repos[0]!.path, api, "the first clone is still known");
+  assert.equal((await openPack({ cwd: api })).trusted, true);
   assert.equal((await openPack({ cwd: second, pack: "shop-factory" })).repos[0]!.path, second);
   fs.renameSync(api, path.join(dir, "moved"));
   assert.equal((await openPack({ cwd: path.join(dir, "moved") })).currentRepo, "api");
 });
 
-test("a second clone of an in-repo pack is approved while its commands are the same", async () => {
+test("a second clone is found by its remote, and approved only by registering it", async () => {
   const repo = makeRepo(path.join(dir, "solo"), {
     ".kkuhinja/workspace.json": { id: "solo", repos: { solo: { path: "..", verify: { test: "true" } } } },
   });
@@ -116,11 +123,56 @@ test("a second clone of an in-repo pack is approved while its commands are the s
   const second = path.join(dir, "solo2");
   sh(dir, "clone", "-q", repo, second);
   sh(second, "remote", "set-url", "origin", url);
-  assert.equal((await openPack({ cwd: second })).trusted, true);
+  const before = await openPack({ cwd: second });
+  assert.deepEqual([before.registered, before.trusted], [true, false]);
   await register(second);
+  assert.equal((await openPack({ cwd: second })).trusted, true);
   assert.equal((await openPack({ cwd: repo })).trusted, true);
   write(second, { ".kkuhinja/workspace.json": { id: "solo", repos: { solo: { path: "..", verify: { test: "false" } } } } });
   assert.equal((await openPack({ cwd: second })).trusted, false);
+});
+
+test("a repo's own pack wins over one in a folder further up", async () => {
+  const outer = path.join(dir, "outer");
+  makeRepo(path.join(outer, "web"));
+  const inner = makeRepo(path.join(outer, "deep/api"));
+  write(outer, { "workspace.json": { id: "outer", repos: { web: { path: "web" } } } });
+  write(path.join(dir, "inner"), { "workspace.json": { id: "inner", repos: { api: { path: "../outer/deep/api" } } } });
+  await register(outer);
+  await assert.rejects(findPackRoot({ cwd: inner }), /no pack covers/, "a pack above that does not list it is not its pack");
+  await register(path.join(dir, "inner"));
+  assert.equal((await openPack({ cwd: inner })).id, "inner");
+  assert.equal((await openPack({ cwd: path.join(outer, "web") })).id, "outer");
+  assert.equal((await openPack({ cwd: path.join(outer, "deep") })).id, "outer");
+});
+
+test("a worktree that moved is used where it is now, not whatever took its place", async () => {
+  const main = makeRepo(path.join(dir, "main"));
+  sh(main, "worktree", "add", "-q", "-b", "chosen", path.join(dir, "chosen"));
+  write(path.join(dir, "p"), { "workspace.json": { id: `moved-${n}`, repos: { api: { path: "../chosen" } } } });
+  await register(path.join(dir, "p"));
+  sh(main, "worktree", "move", path.join(dir, "chosen"), path.join(dir, "moved"));
+  makeRepo(path.join(dir, "chosen"));
+  assert.equal((await openPack({ cwd: path.join(dir, "moved") })).repos[0]!.path, path.join(dir, "moved"));
+});
+
+test("registrations made at the same moment all survive", async () => {
+  const packs = Array.from({ length: 8 }, (_, i) => path.join(dir, `p${i}`));
+  for (const [i, root] of packs.entries()) write(root, { "workspace.json": { id: `same-time-${i}`, repos: {} } });
+  const bin = path.join(import.meta.dirname, "../bin/kk");
+  await Promise.all(packs.map((root) => new Promise((resolve) => spawn(bin, ["register", root], { stdio: "ignore" }).on("exit", resolve))));
+  assert.equal(Object.keys(readRegistry().packs).length, 8);
+});
+
+test("registering under a new id takes the decisions along", async () => {
+  const root = sidecar();
+  await register(root);
+  await decide(await loadPack(root, dir), { title: "Keep me", body: "please" });
+  const config = JSON.parse(fs.readFileSync(path.join(root, "workspace.json"), "utf8"));
+  write(root, { "workspace.json": { ...config, id: `renamed-${n}` } });
+  assert.match((await register(root)).text, /it was shop-factory before/);
+  assert.deepEqual(Object.keys(readRegistry().packs), [`renamed-${n}`]);
+  assert.equal(recentDecisions(await loadPack(root, dir), 5).length, 1);
 });
 
 test("someone else's workspace.json is not a pack", async () => {
@@ -148,6 +200,7 @@ test("T3CODE_PROJECT_ROOT helps outside a repo but never overrides an unrelated 
   try {
     assert.equal(await findPackRoot({ cwd: elsewhere }), root);
     await assert.rejects(findPackRoot({ cwd: stranger }), Refusal);
+    await assert.rejects(findPackRoot({ cwd: makeRepo(path.join(dir, "inside-the-project")) }), Refusal);
   } finally {
     delete process.env.T3CODE_PROJECT_ROOT;
   }
@@ -196,13 +249,14 @@ test("the default branch is read from the remote", async () => {
   assert.equal(await defaultRef(makeRepo(path.join(dir, "no-remote"))), null);
 });
 
-test("changes keep unusual file names and report the new name of a rename", async () => {
+test("changes keep unusual file names and both sides of a rename", async () => {
   const repo = makeRepo(path.join(dir, "r"), { "old name.txt": "same content\n" });
   sh(repo, "mv", "old name.txt", "né w.txt");
   write(repo, { "sub/ünt racked.md": "" });
   const paths = (await changes(repo)).map((change) => change.path.normalize("NFC"));
-  assert.deepEqual(paths.sort(), ["né w.txt", "sub/ünt racked.md"]);
-  assert.equal((await changedFiles(repo)).files.length, 2);
+  assert.deepEqual(paths.sort(), ["né w.txt", "old name.txt", "sub/ünt racked.md"]);
+  const changed = await changedFiles(repo);
+  assert.deepEqual([changed.files.length, changed.touched.length], [2, 3]);
 });
 
 test("remote URLs normalise to host/org/repo", () => {

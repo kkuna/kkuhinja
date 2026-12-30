@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkoutAt, git, originOf } from "./git.ts";
+import { memoryFile } from "./memory.ts";
 import { findPackRoot, IN_REPO_DIR, loadPack } from "./pack.ts";
 import { packRootFor, readRegistry, registerPack, remoteOf, unregisterPack } from "./registry.ts";
 import { checksOf, commandLines } from "./verify.ts";
@@ -23,14 +24,21 @@ import {
 } from "./util.ts";
 
 export const register = async (target: string, cwd = process.cwd()): Promise<Result> => {
-  const pack = await loadPack(await findPackRoot({ pack: target, cwd }), cwd);
+  const root = await findPackRoot({ pack: target, cwd });
+  const before = Object.entries(readRegistry().packs).find(([, entry]) => entry.root === root)?.[0];
+  const pack = await loadPack(root, cwd, { ownId: true });
   const commands = commandLines(pack);
   const entry = await registerPack(pack, commands);
+  const renamed = before !== undefined && before !== pack.id;
+  if (renamed && fs.existsSync(memoryFile(before)) && !fs.existsSync(memoryFile(pack.id))) {
+    fs.renameSync(memoryFile(before), memoryFile(pack.id));
+  }
   const missing = pack.repos.filter((repo) => !repo.exists);
   const lines = [
     `registered ${pack.id} (${pack.mode}) at ${tilde(pack.root)}`,
     `${plural(Object.keys(entry.repos).length, "repo")} found: work in any of them, or a worktree of one, now finds this pack`,
     ...(commands.length > 0 ? ["approved for kk verify:", ...commands] : ["no verify commands yet"]),
+    ...(renamed ? [`it was ${before} before; its decisions moved along, an override file named ${before}.json has to be renamed`] : []),
     ...missing.map((repo) => `missing ${repo.id}: no git repo at ${tilde(repo.configuredPath)}`),
   ];
   return {
@@ -160,7 +168,11 @@ export const init = async (options: InitOptions = {}): Promise<Result> => {
       throw new Refusal(`${tilde(target)} contains the pack itself`, "put a sidecar pack outside the repos it covers");
     }
     const remote = await originOf(checkout.toplevel);
-    repos[slug(path.basename(checkout.toplevel))] = {
+    const repoId = slug(path.basename(checkout.toplevel));
+    if (repos[repoId]) {
+      throw new Refusal(`two of the repos are called ${repoId}`, "start with one of them, then add the other in workspace.json under an id of its own");
+    }
+    repos[repoId] = {
       path: path.relative(root, checkout.toplevel) || ".",
       ...(remote ? { remote } : {}),
       ...guessVerify(checkout.toplevel),
@@ -262,12 +274,9 @@ export const setup = async (pack: Pack, options: SetupOptions = {}): Promise<Res
       const ignored = await git(pack.root, ["check-ignore", "-q", "workspace.local.json"]);
       if (!ignored.ok && (await checkoutAt(pack.root))) lines.push("warning: git does not ignore workspace.local.json there");
       current = await loadPack(pack.root);
-      // Only the paths found above changed, so an approval given before still stands.
-      if (pack.trusted) await registerPack(current, commandLines(current));
     }
   }
-  if (!pack.trusted) lines.push(`not approved to run its verify commands yet: read them, then kk register ${tilde(pack.root)}`);
-  else if (current === pack && !options.dryRun) await registerPack(pack, commandLines(pack));
+  if (!current.trusted) lines.push(`its verify commands are not approved for these folders yet: kk register ${tilde(pack.root)} lists and approves them`);
 
   let command: string[] | null = null;
   if (options.wireT3) {

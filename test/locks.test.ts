@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
@@ -59,6 +60,31 @@ test("only the owner releases, unless one claim is forced by id", () => {
   assert.throws(() => release(pack, { owner: "bob", force: true }), /not yours/);
   release(pack, { owner: "bob", force: true, id: activeLocks(pack)[0]!.id });
   assert.equal(activeLocks(pack).length, 0);
+});
+
+test("a root among other paths claims everything", () => {
+  claim("ann", [".", "src"]);
+  assert.throws(() => claim("bob", ["README.md"]), /locked/);
+});
+
+test("two packs on one checkout see each other's claims", async () => {
+  write(path.join(dir, "ops"), { "workspace.json": { id: `ops${n}`, repos: { service: { path: "../api" } } } });
+  const ops = await loadPack(path.join(dir, "ops"), dir);
+  claim("ann", ["src"]);
+  assert.throws(() => acquire(ops, { repo: "service", owner: "bob", paths: ["src/a"] }), /held by ann/);
+  assert.equal(activeLocks(ops).length, 1);
+});
+
+test("on a file system that folds case, so do claims", (t) => {
+  if (!fs.existsSync(path.join(dir, "API"))) return t.skip("this one does not");
+  claim("ann", ["Temp/File.ts"]);
+  assert.throws(() => claim("bob", ["temp/file.ts"]), /locked/);
+});
+
+test("a claim does not depend on the time zone it is looked at from", () => {
+  kk(dir, ["register", path.join(dir, "pack")]);
+  assert.equal(kk(path.join(dir, "api"), ["lock", "acquire", "--paths", "docs"], { TZ: "UTC" }).code, 0);
+  assert.match(kk(path.join(dir, "api"), ["lock", "status"], { TZ: "America/Los_Angeles" }).out, /docs/);
 });
 
 test("release by path gives back only what those paths hold", () => {
@@ -122,7 +148,7 @@ test("a claim survives the command that made it, and a T3 thread owns its claims
 
 test("claims made by a v1 pack's own script count", () => {
   write(path.join(dir, "pack"), {
-    "locks/a.lock.json": { repo: "api", ticket: "AB-1", holder: "teammate", paths: ["src"], created_epoch: Date.now() / 1000, ttl_seconds: 600 },
+    "locks/a.lock.json": { repo: "api", ticket: "AB-1", holder: "teammate", paths: ["./src/"], created_epoch: Date.now() / 1000, ttl_seconds: 600 },
     "locks/old.lock.json": { repo: "api", ticket: "AB-2", holder: "past", paths: [], created_epoch: 1000, ttl_seconds: 600 },
     "locks/broken.lock.json": "{",
   });

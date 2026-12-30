@@ -165,6 +165,23 @@ test("a WORKTREE pin sees uncommitted edits", async () => {
   assert.equal((await checkPins(pack))[0]!.state, "drifted");
 });
 
+test("a pin whose branch is gone needs attention, and one on disk needs no commit", async () => {
+  sh(at("api"), "branch", "short-lived");
+  await pinContract(await load(), "api:schema.json", { ref: "short-lived" });
+  sh(at("api"), "branch", "-D", "short-lived");
+  assert.match((await preflight(await load(), { target: "api" })).text, /CONTRACT missing +api:schema\.json \(ref short-lived not found\)/);
+
+  fs.mkdirSync(at("fresh"));
+  sh(at("fresh"), "init", "-q");
+  write(at("fresh"), { "spec.txt": "one" });
+  write(at("pack2"), { "workspace.json": { id: "fresh", repos: { fresh: { path: "../fresh" } } } });
+  const fresh = await loadPack(at("pack2"), dir);
+  await pinContract(fresh, "fresh:spec.txt", { ref: "WORKTREE" });
+  assert.equal((await checkPins(fresh))[0]!.state, "ok");
+  write(at("fresh"), { "spec.txt": "two" });
+  assert.equal((await checkPins(fresh))[0]!.state, "drifted");
+});
+
 test("copies must equal their source; a glob that finds none passes", async () => {
   const rule = (file: string, extra = {}) => ({
     name: "schema",
@@ -196,6 +213,9 @@ test("agent files are found uncommitted, committed on the branch, and as hooks",
   write(at("api"), { "docs/PR-review-notes.md": "", "docs/fine.md": "" });
   write(at("api/.git/hooks"), { "pre-commit": "#!/bin/sh\n", "pre-push": "#!/bin/sh\ncommand -v git-lfs\n" });
   const found = (await checkPollution(await load())).map((entry) => entry.path).sort();
+  sh(at("api"), "mv", "schema.json", "GEMINI.md");
+  assert.ok((await checkPollution(await load())).some((entry) => entry.path === "GEMINI.md"), "a rename is a new file too");
+  sh(at("api"), "mv", "GEMINI.md", "schema.json");
   assert.deepEqual(found, [".claude/settings.json", ".git/hooks/pre-commit", "docs/PR-review-notes.md"]);
 
   write(process.env.KK_CONFIG_DIR!, {
@@ -264,6 +284,7 @@ test("a repo misspelt in a brief is named", async () => {
 test("preflight handles unknown targets, missing repos and tickets without a brief", async () => {
   const pack = await load(at("api"));
   await assert.rejects(preflight(pack, { target: "nonsense" }), /not a repo or a brief/);
+  assert.equal(((await preflight(await load(), { target: "AB-99", repos: ["api"] })).data as PreflightData).verify, "kk verify AB-99 --repo api");
   const { text } = await preflight(pack, { target: "AB-99" });
   assert.match(text, /none in plans\//);
   assert.match(text, /B-02/, "falls back to the repo the caller is in");

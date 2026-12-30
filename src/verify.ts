@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { checkAllParity, checkPins, describePin } from "./contracts.ts";
-import { changedFiles, changes, cleanEnv, git, repoStatus, sha256File } from "./git.ts";
+import { type Changed, changedFiles, changes, cleanEnv, git, repoStatus, sha256File } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
 import { readTarget } from "./preflight.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
@@ -25,7 +25,7 @@ export interface Check extends CheckConfig {
 const isText = (value: unknown): boolean => typeof value === "string";
 const isTexts = (value: unknown): boolean => Array.isArray(value) && value.every(isText);
 const FIELDS: Record<string, (value: unknown) => boolean> = {
-  run: isText,
+  run: (value) => typeof value === "string" && value.trim() !== "",
   files: isTexts,
   when: isTexts,
   mode: (value) => value === "fast" || value === "full",
@@ -47,7 +47,7 @@ export const checksOf = (repo: Repo): Check[] => {
   const full = names.some((name) => name === "test" || name === "test_all");
   const quick = names.some((name) => name === "test_changed" || name === "contract_test");
   return Object.entries(entries).map(([name, value]) => {
-    if (isRecord(value) && typeof value.run === "string") {
+    if (isRecord(value) && "run" in value) {
       const wrong = Object.entries(value).find(([field, setting]) => !FIELDS[field]?.(setting));
       if (wrong) {
         throw new Refusal(
@@ -57,7 +57,7 @@ export const checksOf = (repo: Repo): Check[] => {
       }
       return { name, ...(value as unknown as CheckConfig) };
     }
-    if (typeof value !== "string") {
+    if (typeof value !== "string" || !value.trim()) {
       throw new Refusal(`check ${name} of ${repo.id} has no command`, 'write a string, or an object with "run"');
     }
     const check: Check = { name, run: value };
@@ -103,50 +103,70 @@ export const digestOf = (output: string): string[] =>
     .slice(-DIGEST_LINES)
     .map((line) => (line.length > 300 ? `${line.slice(0, 299)}…` : line));
 
-const MAX_OUTPUT = 4 * 1024 * 1024;
+/** Enough for any real tool. Past it, only the end is kept, and nothing is compared with it. */
+const MAX_OUTPUT = 64 * 1024 * 1024;
 
 interface Ran {
   code: number | null;
   stdout: string;
   output: string;
+  /** Some of the output was dropped. */
+  cut: boolean;
   timedOut: boolean;
 }
+
+/** Leaders of the process groups running now, so that an interrupt ends every one of them. */
+const groups = new Set<number>();
+const stopGroup = (pid: number): void => {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+};
+const interrupted = (): void => {
+  for (const pid of groups) stopGroup(pid);
+  process.exit(130);
+};
+const watch = (pid: number): void => {
+  if (groups.size === 0) process.on("SIGINT", interrupted).on("SIGTERM", interrupted);
+  groups.add(pid);
+};
+const unwatch = (pid: number): void => {
+  groups.delete(pid);
+  if (groups.size === 0) process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
+};
 
 const run = (command: string, cwd: string, env: Record<string, string>, timeoutS: number): Promise<Ran> =>
   new Promise((resolve) => {
     // Its own process group, so that a timeout also ends what the command started.
     const child = spawn("sh", ["-c", command], { cwd, env: cleanEnv(env), stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const { pid } = child;
+    if (pid !== undefined) watch(pid);
     let stdout = "";
     let output = "";
+    let cut = false;
     let timedOut = false;
-    const keep = (text: string, chunk: string): string => (text + chunk).slice(-MAX_OUTPUT);
+    const keep = (text: string): string => {
+      if (text.length <= 2 * MAX_OUTPUT) return text;
+      cut = true;
+      return text.slice(-MAX_OUTPUT);
+    };
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      stdout = keep(stdout, chunk);
-      output = keep(output, chunk);
+      stdout = keep(stdout + chunk);
+      output = keep(output + chunk);
     });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-      output = keep(output, chunk);
+      output = keep(output + chunk);
     });
-    const stop = (): void => {
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    };
-    const interrupted = (): void => {
-      stop();
-      process.exit(130);
-    };
-    process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
     const timer = setTimeout(() => {
       timedOut = true;
-      stop();
+      if (pid !== undefined) stopGroup(pid);
     }, timeoutS * 1000);
     const done = (code: number | null): void => {
       clearTimeout(timer);
-      process.off("SIGINT", interrupted).off("SIGTERM", interrupted);
-      resolve({ code, stdout, output, timedOut });
+      if (pid !== undefined) unwatch(pid);
+      resolve({ code, stdout, output, cut, timedOut });
     };
     child.on("error", (error) => {
       output += error.message;
@@ -155,19 +175,34 @@ const run = (command: string, cwd: string, env: Record<string, string>, timeoutS
     child.on("close", (code) => done(code));
   });
 
+/** Whether a tool's line is about one of the files, however it spells their path. */
+const namesOneOf = (line: string, files: string[], subdir: string, cwd: string): boolean => {
+  const text = line.replace(/^\s*(?:-->\s*)?/, "").replace(`${cwd}/`, "").replace(/^(?:\.\/)+/, "");
+  return files.some((file) =>
+    [file, `${subdir}${file}`].some((name) => text.startsWith(name) && /^(?:[:(\s]|$)/.test(text.slice(name.length))),
+  );
+};
+
+/** What changed is only worked out, and can only fail, for a repo with a check that asks. */
+const asksWhatChanged = (check: Check, fast: boolean): boolean =>
+  check.mode !== (fast ? "full" : "fast") &&
+  (check.when !== undefined || check.fail_on === "changed-files" || /\{files\}|\{base_ref\}/.test(check.run));
+const NOTHING: Changed = { base: "HEAD", files: [], touched: [] };
+
 const runCheck = async (
   repo: Repo,
   check: Check,
-  changed: { base: string; files: string[] },
+  changed: Changed,
   fast: boolean,
 ): Promise<CheckResult> => {
   const result = (state: CheckResult["state"], detail: string, digest: string[] = [], seconds = 0): CheckResult => ({ repo: repo.id, name: check.name, state, detail, digest, seconds });
   if (check.mode === "full" && fast) return result("skip", "not with --fast");
   if (check.mode === "fast" && !fast) return result("skip", "covered by the full suite");
-  if (check.when && !changed.files.some((file) => matchesAny(check.when!, file))) return result("skip", "no change it is about");
+  if (check.when && !changed.touched.some((file) => matchesAny(check.when!, file))) return result("skip", "no change it is about");
 
-  const subdir = repo.config.subdir ? `${repo.config.subdir.replace(/\/+$/, "")}/` : "";
-  const cwd = resolveInside(repo.path, subdir || ".");
+  const cwd = resolveInside(repo.path, repo.config.subdir ?? ".");
+  const inside = path.relative(repo.path, cwd).split(path.sep).join("/");
+  const subdir = inside ? `${inside}/` : "";
   const files = changed.files
     .filter((file) => file.startsWith(subdir) && matchesAny(check.files ?? stackFiles(repo.config.stack), file))
     .map((file) => file.slice(subdir.length));
@@ -190,7 +225,8 @@ const runCheck = async (
   if (ran.timedOut) return failed(`stopped after ${timeout}s`);
   if (ran.code !== 0) {
     if (check.fail_on === "changed-files" && ran.code !== null) {
-      const own = stripAnsi(ran.output).split("\n").filter((line) => files.some((file) => line.startsWith(`${file}(`) || line.startsWith(`${file}:`)));
+      if (ran.cut) return failed(`exit ${ran.code}, with more output than could be searched`);
+      const own = stripAnsi(ran.output).split("\n").filter((line) => namesOneOf(line, files, subdir, cwd));
       if (own.length > 0) return failed(`${plural(own.length, "problem")} in changed files`, own.slice(0, DIGEST_LINES));
       return result("warn", `exit ${ran.code}, but nothing in the changed files`, digestOf(ran.output).slice(-5), seconds);
     }
@@ -199,7 +235,9 @@ const runCheck = async (
   if (check.expect_stdout_file) {
     const wanted = readText(resolveInside(cwd, check.expect_stdout_file));
     if (wanted === null) return failed(`${check.expect_stdout_file} does not exist`, []);
-    if (wanted.trim() !== ran.stdout.trim()) return failed(`${check.expect_stdout_file} differs from what the command prints`, []);
+    if (ran.cut) return failed("more output than could be compared", []);
+    // Files end in a newline that a command may or may not print.
+    if (wanted.replace(/\n+$/, "") !== ran.stdout.replace(/\n+$/, "")) return failed(`${check.expect_stdout_file} differs from what the command prints`, []);
   }
   return result("pass", "", [], seconds);
 };
@@ -287,35 +325,46 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
 
   const results: CheckResult[] = [];
   const revisions: { repo: string; path: string; head: string; uncommitted: number }[] = [];
+  // All of it before the first command runs: a check may well write into another repo.
+  const plans = new Map(
+    await Promise.all(
+      repos.filter((repo) => repo.exists).map(async (repo) => {
+        const checks = checksOf(repo);
+        const changed = checks.some((check) => asksWhatChanged(check, fast)) ? await changedFiles(repo.path) : NOTHING;
+        return [repo.id, { checks, changed, before: await snapshot(repo) }] as const;
+      }),
+    ),
+  );
   for (const repo of repos) {
-    if (!repo.exists) {
+    const plan = plans.get(repo.id);
+    if (!plan) {
       results.push({ repo: repo.id, name: "checkout", state: "fail", detail: "the repo is not on this machine", digest: [], seconds: 0 });
       say(`FAIL ${repo.id}: the repo is not on this machine`);
       continue;
     }
-    const before = await snapshot(repo);
+    const { checks, changed, before } = plan;
     revisions.push({ repo: repo.id, path: repo.path, head: before.head, uncommitted: before.files.size });
     say(`${repo.id} @ ${before.head.slice(0, 12)}${before.files.size > 0 ? ` with ${plural(before.files.size, "uncommitted file")}` : ""} in ${tilde(repo.path)}`);
-    const checks = checksOf(repo);
     if (checks.length === 0) {
       results.push({ repo: repo.id, name: "checks", state: "fail", detail: "none configured", digest: [], seconds: 0 });
       say(`  FAIL no checks are configured, so nothing proves this repo works`);
       continue;
     }
-    const changed = await changedFiles(repo.path);
     for (const check of checks) {
       const result = await runCheck(repo, check, changed, fast);
       results.push(result);
       say(`  ${result.state.toUpperCase()} ${result.name}${result.detail ? `: ${result.detail}` : ""}${result.seconds >= 1 ? ` (${result.seconds}s)` : ""}`);
       for (const line of result.digest) say(`    | ${line}`);
     }
-    const moved = differences(before, await snapshot(repo));
-    if (moved.length > 0) {
-      const state = options.expectClean ? "fail" : "warn";
-      const detail = `the checks changed ${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ` and ${moved.length - 5} more` : ""}`;
-      results.push({ repo: repo.id, name: "tree unchanged", state, detail, digest: [], seconds: 0 });
-      say(`  ${state.toUpperCase()} ${detail}`);
-    }
+  }
+  for (const repo of repos) {
+    const plan = plans.get(repo.id);
+    const moved = plan ? differences(plan.before, await snapshot(repo)) : [];
+    if (moved.length === 0) continue;
+    const state = options.expectClean ? "fail" : "warn";
+    const detail = `the checks changed ${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ` and ${moved.length - 5} more` : ""}`;
+    results.push({ repo: repo.id, name: "tree unchanged", state, detail, digest: [], seconds: 0 });
+    say(`${state.toUpperCase()} ${repo.id}: ${detail}`);
   }
 
   const [pins, parity, pollution] = await Promise.all([checkPins(pack), checkAllParity(pack), checkPollution(pack)]);
@@ -324,6 +373,8 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   for (const pin of drifted) say(`WARN contract ${describePin(pin)}`);
   for (const copy of unequal) say(`FAIL ${copy.name}: ${copy.copy} ${copy.detail}`);
   for (const entry of pollution) say(`FAIL agent file in ${entry.repo}: ${entry.path} (${entry.reason})`);
+  const absent = pins.filter((pin) => pin.state === "unavailable").length + parity.filter((copy) => copy.state === "unavailable").length;
+  if (absent > 0) say(`WARN ${plural(absent, "contract")} not checked, because the repo is not on this machine`);
   if (pack.clientClean && pollution.length === 0) {
     const missing = pack.repos.filter((repo) => !repo.exists).length;
     say(`PASS no agent files in ${plural(pack.repos.length - missing, "repo")}${missing > 0 ? `; ${missing} not on this machine` : ""}`);
@@ -331,10 +382,10 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
 
   const failures = results.filter((result) => result.state === "fail").length + unequal.length + pollution.length;
   const ran = results.filter((result) => result.state === "pass").length;
-  const verdict: Verdict =
-    failures > 0 ? "FAIL" : ran === 0 && !options.cleanlinessOnly ? "NOTHING RAN" : "PASS";
+  const looked = (pack.clientClean ? pack.repos.filter((repo) => repo.exists).length : 0) + pins.length + parity.length - absent;
+  const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked : ran) === 0 ? "NOTHING RAN" : "PASS";
   const skipped = results.filter((result) => result.state === "skip").length;
-  const warned = results.filter((result) => result.state === "warn").length + drifted.length;
+  const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0);
   say(
     `${verdict}: ${options.cleanlinessOnly ? "cleanliness and contracts only, no repo checks" : `${ran} passed, ${failures} failed, ${warned} warned, ${skipped} skipped`}${verdict === "NOTHING RAN" ? ". This is not evidence that anything works" : ""}`,
   );

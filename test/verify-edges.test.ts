@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { beforeEach, test } from "node:test";
+import { register } from "../src/init-setup.ts";
+import { loadPack } from "../src/pack.ts";
+import type { Pack } from "../src/types.ts";
+import { verify, type CheckResult, type VerifyOptions } from "../src/verify.ts";
+import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
+
+const box = sandbox();
+let n = 0;
+let dir = "";
+const at = (...parts: string[]) => path.join(dir, ...parts);
+const pack = async (checks: Record<string, unknown>, repo: Record<string, unknown> = {}): Promise<Pack> => {
+  write(at("pack"), { "workspace.json": { id: "shop", repos: { api: { path: "../api", stack: "python", verify: checks, ...repo } } } });
+  await register(at("pack"));
+  return loadPack(at("pack"), dir);
+};
+const run = async (checks: Record<string, unknown>, options: VerifyOptions = {}, repo = {}) => {
+  const result = await verify(await pack(checks, repo), { target: "api", ...options });
+  const data = result.data as { verdict: string; checks: CheckResult[] };
+  return { ...result, verdict: data.verdict, states: Object.fromEntries(data.checks.map((check) => [check.name, check.state])) };
+};
+
+beforeEach(() => {
+  dir = path.join(box, `case-${n++}`);
+  process.env.KK_CONFIG_DIR = at("config");
+  process.env.KK_DATA_DIR = at("data");
+  makeRepo(at("api"), { "src/a.py": "a\n", "src/b.py": "b\n", "app/x.py": "x\n" }, { remote: true });
+});
+
+test("a deleted or renamed file still triggers the checks about it", async () => {
+  sh(at("api"), "rm", "-q", "src/b.py");
+  sh(at("api"), "mv", "app/x.py", "app/y.py");
+  const checks = { deleted: { run: "true", when: ["src/b.py"] }, renamed: { run: "true", when: ["app/x.py"] }, neither: { run: "true", when: ["src/a.py"] } };
+  assert.deepEqual((await run(checks)).states, { deleted: "pass", renamed: "pass", neither: "skip" });
+  commit(at("api"), "committed too");
+  assert.deepEqual((await run(checks)).states, { deleted: "pass", renamed: "pass", neither: "skip" });
+});
+
+test("history that cannot be compared is not the same as no change", async () => {
+  sh(at("api"), "checkout", "-q", "--orphan", "other");
+  commit(at("api"), "unrelated");
+  await assert.rejects(run({ lint: "false {files}" }), /shares no history with origin\/main/);
+  assert.equal((await run({ test: "true" })).code, 0, "a check that does not ask is not held up");
+});
+
+test("diagnostics count however the tool spells the path", async () => {
+  write(at("api"), { "app/x.py": "changed" });
+  const lines = ["./x.py:1: bad", "app/x.py:1: bad", `${at("api/app")}/x.py(1,2): bad`, "  --> x.py:1:2", "x.py"];
+  for (const line of lines) {
+    const { states } = await run({ lint: { run: `printf '%s\\n' '${line}'; exit 1`, fail_on: "changed-files" } }, {}, { subdir: "./app/" });
+    assert.deepEqual(states, { lint: "fail" }, line);
+  }
+  const other = await run({ lint: { run: "echo x.pyc:1; exit 1", fail_on: "changed-files" } }, {}, { subdir: "app" });
+  assert.deepEqual(other.states, { lint: "warn" });
+});
+
+test("long output is searched and compared whole", async () => {
+  write(at("api"), { "src/a.py": "changed", "big.txt": `${"x".repeat(5_000_000)}\n`, "indented.txt": "  header\n" });
+  const { states } = await run({
+    early: { run: "echo src/a.py:1: bad; cat big.txt; exit 1", fail_on: "changed-files" },
+    equal: { run: "cat big.txt", expect_stdout_file: "big.txt" },
+    spaces: { run: "echo header", expect_stdout_file: "indented.txt" },
+  });
+  assert.deepEqual(states, { early: "fail", equal: "pass", spaces: "fail" });
+});
+
+test("a check that writes into another repo being verified is caught", async () => {
+  makeRepo(at("web"));
+  write(at("pack"), {
+    "workspace.json": { id: "shop", repos: { api: { path: "../api", verify: { test: "true" } }, web: { path: "../web", verify: { test: "echo x > ../api/stray" } } } },
+  });
+  await register(at("pack"));
+  const result = await verify(await loadPack(at("pack"), dir), { target: "api", repos: ["web"], expectClean: true });
+  assert.match(result.text, /FAIL api: the checks changed stray/);
+});
+
+test("interrupting several runs in one process ends all of them", async () => {
+  await pack({ test: "echo $$ > ../started-$$; sleep 2; touch ../completed-$$" });
+  const server = spawn(path.join(import.meta.dirname, "../bin/kk"), ["mcp"], { cwd: at("api"), stdio: ["pipe", "ignore", "ignore"] });
+  for (const id of [1, 2]) server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "kk_verify", arguments: {} } })}\n`);
+  const named = (prefix: string) => fs.readdirSync(dir).filter((name) => name.startsWith(prefix)).length;
+  for (let i = 0; i < 100 && named("started-") < 2; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(named("started-"), 2);
+  server.kill("SIGINT");
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  assert.equal(named("completed-"), 0);
+});
+
+test("cleanliness of nothing is not a pass", async () => {
+  write(at("empty"), { "workspace.json": { id: "empty", repos: {} } });
+  const result = await verify(await loadPack(at("empty"), dir), { cleanlinessOnly: true });
+  assert.deepEqual([result.code, (result.data as { verdict: string }).verdict], [1, "NOTHING RAN"]);
+});
+
+test("a check that hangs is stopped along with what it started", async () => {
+  const started = Date.now();
+  const result = await run({ test: { run: `sleep 30 & echo $! > ${at("pid")}; wait`, timeout_s: 1 } });
+  assert.match(result.text, /stopped after 1s/);
+  assert.ok(Date.now() - started < 10_000);
+  const pid = Number(fs.readFileSync(at("pid"), "utf8"));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0));
+});

@@ -2,7 +2,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { realpath } from "./util.ts";
+import { realpath, Refusal, tilde } from "./util.ts";
 
 export interface GitOutput {
   ok: boolean;
@@ -32,7 +32,7 @@ export const cleanEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv 
 };
 
 /** A repo's own config or a bare repo hidden in its tree must not get to run a program. */
-const SAFE = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"];
+const SAFE = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-c", "log.showSignature=false"];
 
 /** Runs git without prompting and without refreshing the index of a repo we only read. */
 export const git = (cwd: string, args: string[], timeout = 15_000): Promise<GitOutput> =>
@@ -109,20 +109,14 @@ export interface FileChange {
   path: string;
 }
 
-/** Every uncommitted change, untracked files listed one by one. */
+/** Every uncommitted change, untracked files one by one. A rename is a deletion and an addition. */
 export const changes = async (repo: string): Promise<FileChange[]> => {
-  const status = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], 30_000);
+  const status = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 30_000);
   if (!status.ok) throw new Error(`git status failed in ${repo}: ${status.err}`);
-  const fields = status.out.split("\0");
-  const found: FileChange[] = [];
-  for (let i = 0; i < fields.length; i++) {
-    const field = fields[i]!;
-    if (field.length < 4) continue;
-    found.push({ status: field.slice(0, 2), path: field.slice(3) });
-    // A rename or copy is followed by the path it came from.
-    if (/[RC]/.test(field.slice(0, 2))) i++;
-  }
-  return found;
+  return status.out
+    .split("\0")
+    .filter((field) => field.length > 3)
+    .map((field) => ({ status: field.slice(0, 2), path: field.slice(3) }));
 };
 
 export interface RepoStatus {
@@ -179,19 +173,31 @@ export const repoStatus = async (
   };
 };
 
-/** Files that differ from the default branch's merge base, committed or not. Existing ones only. */
-export const changedFiles = async (repo: string): Promise<{ base: string; files: string[] }> => {
+export interface Changed {
+  /** The default branch's ref. */
+  base: string;
+  /** Changed files that are there to be read. */
+  files: string[];
+  /** Those, and the ones deleted or renamed away. */
+  touched: string[];
+}
+
+/** What differs from the default branch's merge base, committed or not. */
+export const changedFiles = async (repo: string): Promise<Changed> => {
   const ref = await defaultRef(repo);
-  const base = ref ? await git(repo, ["merge-base", ref, "HEAD"]) : null;
-  const committed = base?.ok
-    ? await git(repo, ["diff", "--name-only", "-z", base.out, "HEAD"])
-    : null;
-  const files = new Set((committed?.ok ? committed.out.split("\0") : []).filter(Boolean));
-  for (const change of await changes(repo)) files.add(change.path);
-  return {
-    base: ref ?? "HEAD",
-    files: [...files].filter((file) => fs.existsSync(path.join(repo, file))).sort(),
-  };
+  const touched = new Set<string>();
+  if (ref) {
+    const base = await git(repo, ["merge-base", ref, "HEAD"]);
+    const committed = base.ok ? await git(repo, ["diff", "--name-only", "--no-renames", "-z", base.out, "HEAD"]) : base;
+    if (!committed.ok) {
+      // An empty answer here would skip every check about a changed file.
+      throw new Refusal(`cannot tell what changed in ${tilde(repo)}: it shares no history with ${ref}`, "if it is a shallow clone, git fetch --unshallow");
+    }
+    for (const file of committed.out.split("\0")) if (file) touched.add(file);
+  }
+  for (const change of await changes(repo)) touched.add(change.path);
+  const all = [...touched].sort();
+  return { base: ref ?? "HEAD", files: all.filter((file) => fs.existsSync(path.join(repo, file))), touched: all };
 };
 
 export const sha256File = (file: string): string | null => {

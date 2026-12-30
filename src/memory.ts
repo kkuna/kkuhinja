@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openDatabase, transaction } from "./db.ts";
 import { git, gitNow, sha256File } from "./git.ts";
 import { parseFileRef, repoOf } from "./pack.ts";
 import type { Pack, Result } from "./types.ts";
@@ -51,22 +52,6 @@ CREATE TABLE IF NOT EXISTS citations (
 
 export const memoryFile = (packId: string): string => path.join(dataDir(), `${packId}.sqlite`);
 
-export const openDatabase = (file: string, schema: string): DatabaseSync => {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file);
-  try {
-    // No WAL: switching to it can fail as busy without waiting, when several processes open a new
-    // database at once. For the same reason the schema is made while holding the write lock.
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
-    db.exec(`BEGIN IMMEDIATE; ${schema} COMMIT;`);
-    fs.chmodSync(file, 0o600);
-    return db;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-};
-
 /** Runs `use` on the pack's database. Reading never creates one: `use` is skipped without it. */
 const withDatabase = <A>(pack: Pack, mode: "read" | "write", use: (db: DatabaseSync) => A): A | null => {
   const file = memoryFile(pack.id);
@@ -98,7 +83,7 @@ interface CitationRow {
 type Stored = Omit<Decision, "citations"> & { cited: CitationRow[] };
 
 const readAll = (pack: Pack): Stored[] =>
-  withDatabase(pack, "read", (db) => {
+  withDatabase(pack, "read", (db) => transaction(db, "read", () => {
     const cited = new Map<number, CitationRow[]>();
     for (const row of db.prepare("SELECT * FROM citations ORDER BY repo, path").all()) {
       const citation = row as unknown as CitationRow;
@@ -115,7 +100,7 @@ const readAll = (pack: Pack): Stored[] =>
       unhelpful: row.unhelpful,
       cited: cited.get(row.id) ?? [],
     }));
-  }) ?? [];
+  })) ?? [];
 
 /** Why a cited file differs: it moved on, or this branch never had the version that was cited. */
 const whyDifferent = (repo: string, { path: file, blob }: CitationRow): Freshness => {
@@ -303,21 +288,16 @@ export const decide = async (pack: Pack, input: DecideInput): Promise<Result> =>
   );
   const unique = cited.filter(({ repo, file }) => !seen.has(`${repo}:${file}`) && seen.add(`${repo}:${file}`));
   const tags = (input.tags ?? []).map((tag) => tag.trim().replaceAll(",", " ")).filter(Boolean);
-  const id = withDatabase(pack, "write", (db) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
+  const id = withDatabase(pack, "write", (db) =>
+    transaction(db, "write", () => {
       const added = db
         .prepare("INSERT INTO decisions (title, body, tags, thread, created_at) VALUES (?, ?, ?, ?, ?)")
         .run(title, body, tags.join(","), process.env.T3CODE_THREAD_ID ?? null, new Date().toISOString());
       const citation = db.prepare("INSERT INTO citations VALUES (?, ?, ?, ?, ?)");
       for (const c of unique) citation.run(added.lastInsertRowid, c.repo, c.file, c.sha256, c.blob);
-      db.exec("COMMIT");
       return Number(added.lastInsertRowid);
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  })!;
+    }),
+  )!;
   const uncited = unique.length === 0 ? " (cites no file, so nothing will flag it when it goes stale)" : "";
   return {
     code: 0,
@@ -340,7 +320,9 @@ const confirm = async (pack: Pack, number: number): Promise<Result> => {
   );
   withDatabase(pack, "write", (db) => {
     const update = db.prepare("UPDATE citations SET sha256 = ?, blob = ? WHERE decision_id = ? AND repo = ? AND path = ?");
-    for (const { repoId, file, sha256, blob } of now) update.run(sha256, blob, number, repoId, file);
+    transaction(db, "write", () => {
+      for (const { repoId, file, sha256, blob } of now) update.run(sha256, blob, number, repoId, file);
+    });
   });
   return { code: 0, text: `#${number} confirmed for ${plural(now.length, "file")} as they are now`, data: { id: number, choice: "confirm" } };
 };

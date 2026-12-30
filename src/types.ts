@@ -101,6 +101,8 @@ export interface Repo {
   configuredPath: string;
   exists: boolean;
   commonDir: string | null;
+  /** Known by its remote alone: the caller's own clone, not the one the pack points at. */
+  otherClone: boolean;
   config: RepoConfig;
 }
 
