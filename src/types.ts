@@ -111,6 +111,10 @@ export interface Pack {
   schemaVersion: number;
   clientClean: boolean;
   registered: boolean;
+  /** Digest of the commands in workspace.json. */
+  commands: string;
+  /** Registered, and its commands are still the ones that were there at the time. */
+  trusted: boolean;
   config: WorkspaceConfig;
   repos: Repo[];
   /** The repo the caller is standing in, if it is one of the pack's. */

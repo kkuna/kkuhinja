@@ -196,8 +196,12 @@ export const normalizeRemote = (url: string): string | null => {
   const full = /^[a-z+]+:\/\/(?:[^@/\s]+@)?([^:/\s]+)(?::\d+)?\/(.+)$/i.exec(text);
   const match = full ?? scp;
   if (match) {
-    // `github.com-work` is the usual ssh_config alias for a second account.
-    const host = match[1]!.replace(/^(github\.com|gitlab\.com|bitbucket\.org)-.+$/i, "$1");
+    // `github.com-work` is the usual ssh_config alias for a second account. Over any other
+    // protocol it would be a different host.
+    const ssh = full === null || /^(?:git\+)?ssh:/i.test(text);
+    const host = ssh
+      ? match[1]!.replace(/^(github\.com|gitlab\.com|bitbucket\.org)-[\w-]+$/i, "$1")
+      : match[1]!;
     return `${host}/${match[2]!.replace(/^\/+/, "")}`.toLowerCase();
   }
   if (/^[\w.-]+\.[a-z]+\/[\w./-]+$/i.test(text)) return text.toLowerCase();

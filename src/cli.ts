@@ -1,5 +1,5 @@
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import type { Result } from "./types.ts";
+import type { Pack, Result } from "./types.ts";
 import { Refusal } from "./util.ts";
 
 type Values = Record<string, string | boolean | string[] | undefined>;
@@ -20,6 +20,15 @@ const required = (value: string | undefined, what: string, usage: string): strin
   if (!value) throw new Refusal(`${what} is missing`, `kk ${usage}`);
   return value;
 };
+
+const number = (values: Values, name: string): number | undefined => {
+  const value = text(values, name);
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) throw new Refusal(`--${name} takes a whole number, not ${value}`, `pass --${name} <number>`);
+  return Number(value);
+};
+const open = async (values: Values): Promise<Pack> =>
+  (await import("./pack.ts")).openPack({ pack: text(values, "pack") });
 
 const string = { type: "string" } as const;
 const strings = { type: "string", multiple: true } as const;
@@ -45,6 +54,119 @@ const commands: Record<string, Command> = {
     about: "Registered packs and whether their repos are there.",
     run: async () => (await import("./init-setup.ts")).list(),
   },
+  preflight: {
+    usage: "preflight [ticket-or-repo] [--paths <file>...] [--compact] [--no-fetch]",
+    about: "Everything to know before starting: rules, traps, contracts, decisions, locks, drift.",
+    options: { repo: strings, paths: strings, compact: boolean, "no-fetch": boolean },
+    args: 1,
+    run: async ([target], values) =>
+      (await import("./preflight.ts")).preflight(await open(values), {
+        target,
+        repos: texts(values, "repo"),
+        paths: texts(values, "paths"),
+        compact: flag(values, "compact"),
+        fetch: !flag(values, "no-fetch"),
+      }),
+  },
+  decide: {
+    usage: 'decide --title "<what>" --body "<why>" [--cite <repo>:<path>...] [--tags a,b]',
+    about: "Record a decision or lesson, tied to the files it is about.",
+    options: { title: string, body: string, cite: strings, tags: string },
+    run: async (_args, values) =>
+      (await import("./memory.ts")).decide(await open(values), {
+        title: text(values, "title") ?? "",
+        body: text(values, "body") ?? "",
+        cite: texts(values, "cite"),
+        tags: text(values, "tags")?.split(","),
+      }),
+  },
+  recall: {
+    usage: 'recall "<words>" [--repo <id>] [--limit 4]',
+    about: "Look up decisions, with a check of whether the files they cite have changed.",
+    options: { repo: string, limit: string },
+    args: Infinity,
+    run: async (words, values) =>
+      (await import("./memory.ts")).recall(await open(values), words.join(" "), {
+        repo: text(values, "repo"),
+        limit: number(values, "limit"),
+      }),
+  },
+  vote: {
+    usage: "vote <id> <up|down|tombstone>",
+    about: "Say whether a recalled decision helped, or retire it.",
+    args: 2,
+    run: async ([id, choice], values) =>
+      (await import("./memory.ts")).vote(await open(values), id ?? "", choice ?? ""),
+  },
+  contract: {
+    usage: "contract <status|pin|sync> [<repo>:<path>...] [--ref <ref>] [--group <name>] [--doc <file>] [--all]",
+    about: "Files other repos rely on: check, pin, or accept their current contents.",
+    options: { ref: string, group: string, doc: string, all: boolean },
+    args: Infinity,
+    run: async ([action, ...files], values) => {
+      const contracts = await import("./contracts.ts");
+      const pack = await open(values);
+      if (action === "status") return contracts.contractStatus(pack);
+      if (action === "sync") return contracts.syncContracts(pack, files, flag(values, "all"));
+      if (action === "pin" && files.length === 1) {
+        return contracts.pinContract(pack, files[0]!, {
+          ref: text(values, "ref"),
+          group: text(values, "group"),
+          doc: text(values, "doc"),
+        });
+      }
+      throw new Refusal(`contract cannot ${action ?? "do nothing"} like that`, "kk contract <status | pin <repo>:<path> | sync <repo>:<path>>");
+    },
+  },
+  lock: {
+    usage: "lock <acquire|release|status|gc> [--repo <id>] [--paths <file>...] [--task <id>] [--ttl <min>]",
+    about: "Claim files in a shared checkout. A conflict is refused at once, never waited for.",
+    options: { repo: string, paths: strings, task: string, ttl: string, owner: string, id: string, force: boolean },
+    args: 1,
+    run: async ([action], values) => {
+      const locks = await import("./locks.ts");
+      if (action === "gc") return locks.collectLocks();
+      const pack = await open(values);
+      if (action === "status") return locks.lockStatus(pack);
+      if (action === "acquire") {
+        return locks.acquire(pack, {
+          repo: text(values, "repo"),
+          paths: texts(values, "paths"),
+          owner: text(values, "owner"),
+          task: text(values, "task"),
+          ttlMinutes: number(values, "ttl"),
+        });
+      }
+      if (action === "release") {
+        return locks.release(pack, {
+          repo: text(values, "repo"),
+          owner: text(values, "owner"),
+          id: number(values, "id"),
+          force: flag(values, "force"),
+        });
+      }
+      throw new Refusal(`lock cannot ${action ?? "do nothing"}`, "kk lock <acquire|release|status|gc>");
+    },
+  },
+};
+
+/** Lets `--paths a b` mean `--paths a --paths b`, which is how people and agents write it. */
+const spreadLists = (args: string[]): string[] => {
+  const out: string[] = [];
+  let list: string | null = null;
+  let filled = false;
+  for (const arg of args) {
+    if (arg.startsWith("-")) {
+      list = arg === "--paths" || arg === "--cite" ? arg : null;
+      filled = false;
+      out.push(arg);
+    } else {
+      if (list && filled) out.push(list);
+      filled = true;
+      out.push(arg);
+    }
+  }
+  return out;
 };
 
 const help = (): string => {
@@ -72,7 +194,7 @@ export const main = async (argv: string[]): Promise<number> => {
     let parsed: { values: Values; positionals: string[] };
     try {
       parsed = parseArgs({
-        args: rest,
+        args: spreadLists(rest),
         options: { pack: string, json: boolean, help: { type: "boolean", short: "h" }, ...command.options },
         allowPositionals: true,
         strict: true,
@@ -104,4 +226,3 @@ export const main = async (argv: string[]): Promise<number> => {
     return 1;
   }
 };
-void [text, texts, strings];

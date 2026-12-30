@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import { checkoutAt } from "./git.ts";
-import type { Pack, PackMode } from "./types.ts";
+import type { Pack, PackMode, WorkspaceConfig } from "./types.ts";
 import { configDir, isInside, readJson, realpath, Refusal, tilde, writeJson } from "./util.ts";
 
 export interface RegistryEntry {
@@ -12,7 +13,8 @@ export interface RegistryEntry {
   prefix: string;
   /** Physical git common dir of every repo found when the pack was registered, by repo id. */
   repos: Record<string, string>;
-  /** Command files the owner has seen: `verify` runs nothing from a pack that is not here. */
+  /** Digest of the commands the pack had when it was registered. `verify` runs no others. */
+  commands: string;
   registeredAt: string;
 }
 
@@ -25,6 +27,18 @@ export const registryFile = (): string => path.join(configDir(), "registry.json"
 
 export const readRegistry = (): Registry =>
   readJson<Registry>(registryFile()) ?? { version: 1, packs: {} };
+
+/** Digest of what a pack's workspace.json would have `verify` run. */
+export const commandsDigest = (config: WorkspaceConfig): string =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(
+        Object.entries(config.repos)
+          .map(([id, repo]) => [id, repo.path, repo.subdir ?? "", repo.verify ?? {}])
+          .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)),
+      ),
+    )
+    .digest("hex");
 
 export const entryFor = async (
   registry: Registry,
@@ -63,6 +77,7 @@ export const registerPack = async (pack: Pack): Promise<RegistryEntry> => {
     repos: Object.fromEntries(
       pack.repos.flatMap((repo) => (repo.commonDir ? [[repo.id, repo.commonDir]] : [])),
     ),
+    commands: pack.commands,
     registeredAt: new Date().toISOString(),
   };
   registry.packs[pack.id] = entry;

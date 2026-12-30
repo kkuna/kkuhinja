@@ -35,15 +35,26 @@ export const realpath = (p: string): string => {
   }
 };
 
+/** Follows every symlink there is on the way to `p`, including when its last parts do not exist yet. */
+export const physical = (p: string): string => {
+  const full = path.resolve(p);
+  try {
+    return fs.realpathSync(full);
+  } catch {
+    const parent = path.dirname(full);
+    return parent === full ? full : path.join(physical(parent), path.basename(full));
+  }
+};
+
 export const isInside = (child: string, parent: string): boolean => {
   const rel = path.relative(parent, child);
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 };
 
-/** Resolves `rel` under `root`, refusing anything that would leave it. */
+/** Resolves `rel` under `root`, refusing anything that would leave it, through a symlink too. */
 export const resolveInside = (root: string, rel: string): string => {
-  const full = path.resolve(root, rel);
-  if (!isInside(full, root)) {
+  const full = physical(path.resolve(root, rel));
+  if (!isInside(full, physical(root))) {
     throw new Refusal(`${rel} points outside ${tilde(root)}`, "use a path inside that folder");
   }
   return full;

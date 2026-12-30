@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkoutAt, git } from "./git.ts";
-import { entryFor, packRootFor, readRegistry } from "./registry.ts";
+import { commandsDigest, entryFor, packRootFor, readRegistry } from "./registry.ts";
 import type { Pack, Repo, RepoConfig, WorkspaceConfig } from "./types.ts";
 import {
   configDir,
@@ -9,6 +9,7 @@ import {
   expandHome,
   isInside,
   isRecord,
+  physical,
   readJson,
   realpath,
   Refusal,
@@ -74,6 +75,9 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
   const override = readJson(path.join(configDir(), "overrides", `${id}.json`));
   const config = deepMerge(deepMerge(base, local), override);
 
+  // Of the committed file alone: the other two are this machine's own.
+  const commands = commandsDigest(base);
+
   const here = await checkoutAt(cwd);
   const taskFolder = process.env.T3CODE_WORKTREE_PATH
     ? realpath(process.env.T3CODE_WORKTREE_PATH)
@@ -119,6 +123,8 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
     schemaVersion: config.schema_version ?? 1,
     clientClean: config.client_clean ?? (mode === "sidecar" || config.pollution_policy !== undefined),
     registered: registered !== null,
+    commands,
+    trusted: registered?.entry.commands === commands,
     config,
     repos,
     currentRepo: repos.find((repo) => repo.commonDir && repo.commonDir === here?.commonDir)?.id ?? null,
@@ -183,7 +189,7 @@ export const parseFileRef = (pack: Pack, ref: string): { repo: Repo; file: strin
   if (!id) throw new Refusal(`${ref} does not say which repo it is in`, "write it as <repo>:<path>");
   const repo = repoOf(pack, id);
   const raw = colon > 0 ? ref.slice(colon + 1) : ref;
-  const full = path.isAbsolute(raw) ? realpath(raw) : path.resolve(repo.path, raw);
+  const full = physical(path.resolve(repo.path, raw));
   if (!raw || !isInside(full, repo.path)) {
     throw new Refusal(`${ref} is outside the ${id} repo`, "give a path relative to the repo's root");
   }
