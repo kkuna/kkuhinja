@@ -8,7 +8,6 @@ import { decide } from "../src/memory.ts";
 import { loadPack } from "../src/pack.ts";
 import { gather, renderStatusHtml, renderStatusText } from "../src/status-html.ts";
 import type { Pack } from "../src/types.ts";
-import { verify, type CheckResult, type VerifyOptions } from "../src/verify.ts";
 import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
@@ -20,12 +19,6 @@ const pack = async (checks: Record<string, unknown>, repo: Record<string, unknow
   await register(at("pack"));
   return loadPack(at("pack"), dir);
 };
-const run = async (checks: Record<string, unknown>, options: VerifyOptions = {}, repo = {}) => {
-  const result = await verify(await pack(checks, repo), { target: "api", ...options });
-  const data = result.data as { verdict: string; checks: CheckResult[] };
-  return { ...result, verdict: data.verdict, states: Object.fromEntries(data.checks.map((check) => [check.name, check.state])) };
-};
-
 beforeEach(() => {
   dir = path.join(box, `case-${n++}`);
   process.env.KK_CONFIG_DIR = at("config");

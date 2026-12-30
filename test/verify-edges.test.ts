@@ -7,7 +7,7 @@ import { register } from "../src/init-setup.ts";
 import { loadPack } from "../src/pack.ts";
 import type { Pack } from "../src/types.ts";
 import { verify, type CheckResult, type VerifyOptions } from "../src/verify.ts";
-import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
+import { commit, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
 let n = 0;
