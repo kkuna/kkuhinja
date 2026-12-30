@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { readRules, ruleTags } from "./brief.ts";
 import { git, originOf } from "./git.ts";
 import type { IdentityRule, Pack, Result } from "./types.ts";
 import { configDir, globMatch, matchesAny, plural, readJson, readText, tilde } from "./util.ts";
@@ -132,6 +133,27 @@ export const scanFiles = async (pack: Pack): Promise<Finding[]> => {
   return found.length > 0 ? found : [{ level: "ok", area: "files", text: `${plural(names.length, "shared file")}: no machine paths or dead links` }];
 };
 
+const REPO_FIELDS = new Set(["path", "remote", "mode", "stack", "subdir", "memory", "contracts", "rule_tags", "notes", "verify", "phase"]);
+
+/** What the pack says that nothing will act on: a misspelt field, a missing file, a tag no repo has. */
+const checkPack = (pack: Pack): Finding[] => {
+  const found: Finding[] = [];
+  const add = (level: "warn" | "fail", text: string): void => void found.push({ level, area: "pack", text });
+  for (const repo of pack.repos) {
+    for (const field of Object.keys(repo.config)) {
+      if (!REPO_FIELDS.has(field)) add("warn", `${repo.id} has a field kk does not know: ${field}`);
+    }
+    for (const file of [...(repo.config.contracts ?? []), ...(repo.config.memory ? [repo.config.memory] : [])]) {
+      if (!fs.existsSync(path.join(pack.root, file))) add("fail", `${repo.id} points at ${file}, which does not exist`);
+    }
+  }
+  const known = ruleTags(pack, pack.repos.map((repo) => repo.id));
+  for (const tag of readRules(pack, null).tags) {
+    if (!known.has(tag) && tag !== "global") add("warn", `rules.md uses the tag ${tag}, which is no repo id or rule_tag, so those rules are never shown`);
+  }
+  return found;
+};
+
 const tools = async (pack: Pack, agentlog: boolean): Promise<Finding[]> => {
   const found: Finding[] = [];
   const { jira } = pack.config;
@@ -169,6 +191,7 @@ export const diagnose = async (pack: Pack, options: { agentlog?: boolean } = {})
       : { level: "ok", area: "pack", text: `registered at ${tilde(pack.root)}` };
   return [
     state,
+    ...checkPack(pack),
     ...missing.map((repo): Finding => ({ level: "warn", area: "pack", text: `${repo.id}: no git repo at ${tilde(repo.configuredPath)}` })),
     ...(await Promise.all([accounts(pack), scanFiles(pack), tools(pack, options.agentlog ?? false)])).flat(),
   ];

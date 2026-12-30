@@ -22,7 +22,14 @@ const strings = (description: string) => ({ type: "array", items: { type: "strin
 const boolean = (description: string) => ({ type: "boolean", description });
 
 const text = (args: Args, name: string): string | undefined => (typeof args[name] === "string" ? (args[name] as string) : undefined);
-const list = (args: Args, name: string): string[] | undefined => (Array.isArray(args[name]) ? (args[name] as unknown[]).map(String) : undefined);
+/** Models send a lone string for a list of one often enough to take it as that. */
+const list = (args: Args, name: string): string[] | undefined => {
+  const value = args[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
+  throw new Refusal(`${name} is not a list of strings`, `pass ${name} as ["…"]`);
+};
 
 const WHERE = {
   cwd: string("The folder you are working in. Picks the pack and the worktree. Pass it whenever you know it."),

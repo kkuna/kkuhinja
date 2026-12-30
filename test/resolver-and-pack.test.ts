@@ -90,6 +90,39 @@ test("a pack whose commands changed since it was registered is no longer trusted
   assert.equal((await loadPack(root, dir)).trusted, false);
 });
 
+test("a moved or second clone is the same repo, and is the one worked on", async () => {
+  const root = sidecar();
+  const api = path.join(dir, "code/api");
+  const url = `https://github.com/acme/api-${n}.git`;
+  sh(api, "remote", "add", "origin", url);
+  await register(root);
+  const second = path.join(dir, "second");
+  sh(dir, "clone", "-q", api, second);
+  sh(second, "remote", "set-url", "origin", url);
+  const there = await openPack({ cwd: second });
+  assert.deepEqual([there.id, there.currentRepo, there.repos[0]!.path], ["shop-factory", "api", second]);
+  assert.equal((await openPack({ cwd: second, pack: "shop-factory" })).repos[0]!.path, second);
+  fs.renameSync(api, path.join(dir, "moved"));
+  assert.equal((await openPack({ cwd: path.join(dir, "moved") })).currentRepo, "api");
+});
+
+test("a second clone of an in-repo pack is approved while its commands are the same", async () => {
+  const repo = makeRepo(path.join(dir, "solo"), {
+    ".kkuhinja/workspace.json": { id: "solo", repos: { solo: { path: "..", verify: { test: "true" } } } },
+  });
+  const url = `git@github.com:me/solo-${n}.git`;
+  sh(repo, "remote", "add", "origin", url);
+  await register(repo);
+  const second = path.join(dir, "solo2");
+  sh(dir, "clone", "-q", repo, second);
+  sh(second, "remote", "set-url", "origin", url);
+  assert.equal((await openPack({ cwd: second })).trusted, true);
+  await register(second);
+  assert.equal((await openPack({ cwd: repo })).trusted, true);
+  write(second, { ".kkuhinja/workspace.json": { id: "solo", repos: { solo: { path: "..", verify: { test: "false" } } } } });
+  assert.equal((await openPack({ cwd: second })).trusted, false);
+});
+
 test("someone else's workspace.json is not a pack", async () => {
   const root = sidecar();
   await register(root);

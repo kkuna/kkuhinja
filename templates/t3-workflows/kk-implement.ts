@@ -83,9 +83,8 @@ workflow(
           };
         }),
       );
-      if (checked.verdict !== "FAIL") {
-        return { ...built.value, verdict: checked.verdict, thread: built.thread.threadId };
-      }
+      if (checked.verdict === "PASS") return { ...built.value, thread: built.thread.threadId };
+      if (checked.verdict !== "FAIL") return yield* stop(`no check applied to the change in ${worktree}, so nothing shows it works`);
       if (round === FIXES) {
         return yield* stop(`still failing after ${FIXES} fixes, in ${worktree}: ${checked.failures.join("; ").slice(0, 600)}`);
       }

@@ -22,6 +22,19 @@ export interface Check extends CheckConfig {
   name: string;
 }
 
+const isText = (value: unknown): boolean => typeof value === "string";
+const isTexts = (value: unknown): boolean => Array.isArray(value) && value.every(isText);
+const FIELDS: Record<string, (value: unknown) => boolean> = {
+  run: isText,
+  files: isTexts,
+  when: isTexts,
+  mode: (value) => value === "fast" || value === "full",
+  warn_only: (value) => typeof value === "boolean",
+  fail_on: (value) => value === "any" || value === "changed-files",
+  expect_stdout_file: isText,
+  timeout_s: (value) => typeof value === "number" && value > 0,
+};
+
 /**
  * The repo's checks. For the string form the name decides when it runs: builds and full suites
  * are for a full verification, and `*_changed` and `contract_test` stand in for them with --fast.
@@ -34,7 +47,16 @@ export const checksOf = (repo: Repo): Check[] => {
   const full = names.some((name) => name === "test" || name === "test_all");
   const quick = names.some((name) => name === "test_changed" || name === "contract_test");
   return Object.entries(entries).map(([name, value]) => {
-    if (isRecord(value) && typeof value.run === "string") return { name, ...(value as unknown as CheckConfig) };
+    if (isRecord(value) && typeof value.run === "string") {
+      const wrong = Object.entries(value).find(([field, setting]) => !FIELDS[field]?.(setting));
+      if (wrong) {
+        throw new Refusal(
+          `check ${name} of ${repo.id} has ${wrong[0] in FIELDS ? `a ${wrong[0]} it cannot use: ${JSON.stringify(wrong[1])}` : `an unknown field ${wrong[0]}`}`,
+          `it takes ${Object.keys(FIELDS).join(", ")}; mode is fast or full, fail_on is any or changed-files`,
+        );
+      }
+      return { name, ...(value as unknown as CheckConfig) };
+    }
     if (typeof value !== "string") {
       throw new Refusal(`check ${name} of ${repo.id} has no command`, 'write a string, or an object with "run"');
     }
@@ -58,6 +80,9 @@ export const commandLines = (pack: Pack): string[] =>
       ...checks.map((check) => visible(`    ${check.name}: ${check.run}${check.warn_only ? "  (warns only)" : ""}`)),
     ];
   });
+
+const changedLines = (pack: Pack): string =>
+  commandLines(pack).map((line) => (pack.approved.includes(line) ? line : line.replace(/^ /, "+"))).join("\n");
 
 export interface CheckResult {
   repo: string;
@@ -236,17 +261,28 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   if (options.cleanlinessOnly) repos = [];
   else if (repos.length === 0) {
     if (target.task) {
-      throw new Refusal(`nothing says which repo ${target.task} is about`, "name it with --repo <id>");
+      const unknown = target.brief?.unknownRepos ?? [];
+      throw new Refusal(
+        unknown.length > 0 ? `the brief of ${target.task} names ${unknown.join(", ")}, which is no repo of ${pack.id}` : `nothing says which repo ${target.task} is about`,
+        `name it with --repo <id>: ${pack.repos.map((repo) => repo.id).join(", ")}`,
+      );
     }
     repos = await touched(pack);
+    if (repos.length === 0) {
+      throw new Refusal("no repo of the pack has a change, so there is nothing to verify", "name a repo or ticket to run its checks anyway");
+    }
   }
   if (repos.length > 0 && !pack.trusted) {
     throw new Refusal(
       pack.registered
-        ? `the verify commands of ${pack.id} changed since it was registered. They are now:\n${commandLines(pack).join("\n")}`
+        ? `the verify commands of ${pack.id} changed since it was registered. What is new has a +:\n${changedLines(pack)}`
         : `${pack.id} is not registered, so nobody approved its verify commands:\n${commandLines(pack).join("\n")}`,
       `show them to the user, and once they agree, kk register ${tilde(pack.root)}`,
     );
+  }
+
+  if (target.task && !target.brief && !options.cleanlinessOnly) {
+    say(`no brief for ${target.task} in plans/, so this checks ${repos.map((repo) => repo.id).join(", ")} and nothing about the ticket`);
   }
 
   const results: CheckResult[] = [];
@@ -303,7 +339,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
     `${verdict}: ${options.cleanlinessOnly ? "cleanliness and contracts only, no repo checks" : `${ran} passed, ${failures} failed, ${warned} warned, ${skipped} skipped`}${verdict === "NOTHING RAN" ? ". This is not evidence that anything works" : ""}`,
   );
   return {
-    code: failures > 0 ? 1 : 0,
+    code: verdict === "PASS" ? 0 : 1,
     text: lines.join("\n"),
     data: { verdict, fast, revisions, checks: results, contracts: drifted, parity: unequal, pollution },
   };

@@ -115,6 +115,8 @@ export interface Pack {
   commands: string;
   /** Registered, and its commands are still the ones that were there at the time. */
   trusted: boolean;
+  /** The commands as listed when they were approved. */
+  approved: string[];
   config: WorkspaceConfig;
   repos: Repo[];
   /** The repo the caller is standing in, if it is one of the pack's. */

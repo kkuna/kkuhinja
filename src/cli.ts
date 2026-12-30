@@ -63,8 +63,8 @@ const commands: Record<string, Command> = {
       }),
   },
   register: {
-    usage: "register <pack-folder>",
-    about: "Add an existing pack to this machine's registry. Does not edit the pack.",
+    usage: "register <pack-folder-or-id>",
+    about: "Add a pack to this machine's registry and approve the verify commands it lists. Does not edit the pack.",
     args: 1,
     run: async ([target]) =>
       (await import("./init-setup.ts")).register(target ?? "."),
@@ -119,14 +119,14 @@ const commands: Record<string, Command> = {
       }),
   },
   vote: {
-    usage: "vote <id> <up|down|tombstone>",
-    about: "Say whether a recalled decision helped, or retire it.",
+    usage: "vote <id> <up|down|confirm|tombstone>",
+    about: "Say whether a decision helped, that it still holds for its files as they are now, or retire it.",
     args: 2,
     run: async ([id, choice], values) =>
       (await import("./memory.ts")).vote(await open(values), id ?? "", choice ?? ""),
   },
   contract: {
-    usage: "contract <status|pin|sync> [<repo>:<path>...] [--ref <ref>] [--group <name>] [--doc <file>] [--all]",
+    usage: "contract <status | pin <repo>:<path> [--ref <ref>] [--group <name>] [--doc <file>] | sync <repo>:<path>... | sync --all>",
     about: "Files other repos rely on: check, pin, or accept their current contents.",
     options: { ref: string, group: string, doc: string, all: boolean },
     args: Infinity,
@@ -142,11 +142,11 @@ const commands: Record<string, Command> = {
           doc: text(values, "doc"),
         });
       }
-      throw new Refusal(`contract cannot ${action ?? "do nothing"} like that`, "kk contract <status | pin <repo>:<path> | sync <repo>:<path>>");
+      throw new Refusal(`contract cannot ${action ?? "do nothing"} like that`, "kk contract status, kk contract pin <repo>:<path> for one file, or kk contract sync <repo>:<path>...");
     },
   },
   lock: {
-    usage: "lock <acquire|release|status|gc> [--repo <id>] [--paths <file>...] [--task <id>] [--ttl <min>]",
+    usage: "lock <acquire [--task <id>] [--ttl <min>] | release [--id <n> [--force]] | status | gc> [--repo <id>] [--paths <file>...] [--owner <name>]",
     about: "Claim files in a shared checkout. A conflict is refused at once, never waited for.",
     options: { repo: string, paths: strings, task: string, ttl: string, owner: string, id: string, force: boolean },
     args: 1,
@@ -167,6 +167,7 @@ const commands: Record<string, Command> = {
       if (action === "release") {
         return locks.release(pack, {
           repo: text(values, "repo"),
+          paths: texts(values, "paths"),
           owner: text(values, "owner"),
           id: number(values, "id"),
           force: flag(values, "force"),
@@ -260,6 +261,10 @@ const help = (): string =>
   ].join("\n");
 
 export const main = async (argv: string[]): Promise<number> => {
+  // `kk … | head` closes the pipe early. Carry on quietly, so running checks still end properly.
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") throw error;
+  });
   const [name, ...rest] = argv;
   if (!name || name === "help" || name === "--help" || name === "-h") {
     process.stdout.write(`${help()}\n`);
@@ -295,6 +300,10 @@ export const main = async (argv: string[]): Promise<number> => {
     else if (result?.text) process.stdout.write(`${result.text}\n`);
     return result?.code ?? 0;
   } catch (error) {
+    if (json) {
+      const known = error instanceof Refusal ? { refused: error.message, next: error.next } : { failed: String(error) };
+      process.stdout.write(`${JSON.stringify(known, null, 2)}\n`);
+    }
     if (error instanceof Refusal) {
       process.stderr.write(`refused: ${error.message}\nnext: ${error.next}\n`);
       return 2;

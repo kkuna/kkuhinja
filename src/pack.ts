@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkoutAt, git } from "./git.ts";
-import { commandsDigest, entryFor, packRootFor, readRegistry } from "./registry.ts";
+import { checkoutAt, git, originOf } from "./git.ts";
+import { commandsDigest, entryFor, packRootFor, readRegistry, remoteOf } from "./registry.ts";
 import type { Pack, Repo, RepoConfig, WorkspaceConfig } from "./types.ts";
 import {
   configDir,
@@ -116,6 +116,15 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
   };
 
   const repos = await Promise.all(Object.entries(config.repos).map(loadRepo));
+  // Standing in another clone of one of the repos: that clone is what the caller is working on.
+  if (here && !repos.some((repo) => repo.commonDir === here.commonDir)) {
+    const remote = await originOf(here.toplevel);
+    const known = await Promise.all(
+      repos.map(async (repo) => remoteOf({ config }, repo) ?? registered?.entry.remotes?.[repo.id] ?? (repo.exists ? await originOf(repo.path) : null)),
+    );
+    const clones = remote === null ? [] : repos.filter((_repo, index) => known[index] === remote);
+    if (clones.length === 1) Object.assign(clones[0]!, { path: here.toplevel, commonDir: here.commonDir, exists: true });
+  }
   return {
     id,
     root,
@@ -125,6 +134,7 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
     registered: registered !== null,
     commands,
     trusted: registered?.entry.commands === commands,
+    approved: registered?.entry.listing ?? [],
     config,
     repos,
     currentRepo: repos.find((repo) => repo.commonDir && repo.commonDir === here?.commonDir)?.id ?? null,

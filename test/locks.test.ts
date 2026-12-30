@@ -61,6 +61,17 @@ test("only the owner releases, unless one claim is forced by id", () => {
   assert.equal(activeLocks(pack).length, 0);
 });
 
+test("release by path gives back only what those paths hold", () => {
+  claim("ann", ["src"]);
+  claim("ann", ["tests/a.py"]);
+  const held = () => activeLocks(pack).map((lock) => lock.paths.join());
+  assert.throws(() => release(pack, { owner: "ann", repo: "api", paths: ["src/a.py"] }), /no claim is held on just those/);
+  release(pack, { owner: "ann", repo: "api", paths: ["tests"] });
+  assert.deepEqual(held(), ["src"]);
+  release(pack, { owner: "ann" });
+  assert.deepEqual(held(), []);
+});
+
 test("claims end with their time or their process", async () => {
   claim("ann", ["a"]);
   claim("bob", ["b"]);

@@ -28,7 +28,7 @@ Then write down the first rule in `rules.md`:
 - **[api] B-01 Company scope:** take it from the login, never from the request body.
 ```
 
-A tag is `global`, a repo id, or one of the repo's `rule_tags`. After that, `kk` finds the pack from anywhere in those repos and from any git worktree of them, with nothing added to a client's repo.
+A tag is `global`, a repo id, or one of the repo's `rule_tags`. A rule without one is shown everywhere. After that, `kk` finds the pack from anywhere in those repos, their git worktrees and other clones of them, with nothing added to a client's repo.
 
 ## Daily use
 
@@ -38,14 +38,14 @@ You talk to your agent as usual. With the skill installed it runs these itself.
 |---|---|
 | `kk preflight AB-12` | Rules, patterns not to copy, contracts, decisions, locks, drift and the brief in `plans/AB-12.md` |
 | `kk verify AB-12` | The repo's own checks on its real commands, then contracts, copies and stray agent files |
-| `kk decide --title … --body … --cite api:src/auth.py` | A lesson tied to a file, flagged once that file changes |
+| `kk decide --title … --body … --cite api:src/auth.py` | A lesson tied to a file, flagged once that file changes. `kk vote <id> confirm` clears the flag |
 | `kk recall "webhook signature"` | Up to four earlier decisions, or nothing when none is relevant |
 | `kk contract pin api:openapi.json` | A warning when a file other repos rely on moves |
 | `kk lock acquire --paths src/auth` | A claim in a shared checkout, refused at once if someone holds it |
 | `kk doctor` | Wrong git account, paths from one machine, dead links |
 | `kk status --html page.html` | All of it on one page |
 
-`kk help` lists everything. Every command takes `--json`. Exit codes are 0 for done, 1 for a failed check, and 2 for refused, with a `next:` line that says what to do instead.
+`kk help` lists everything. Every command takes `--json`, and a refusal is then `{"refused": …, "next": …}`. Exit codes are 0 for done, 1 for a check that failed or never ran, and 2 for refused, with a `next:` line that says what to do instead.
 
 ## workspace.json
 
@@ -98,7 +98,17 @@ Three files are merged, later ones winning:
 
 In a later file, `null` removes a check.
 
-**Commands need approval.** `kk register` lists a pack's check commands and approves exactly those. If one changes, `kk verify` refuses until you register again.
+**Files that must stay identical** go under `parity`, at the top level. `kk verify` fails when a copy differs. A `file` with a `*` covers every match, and none is fine:
+
+```json
+"parity": [{
+  "name": "order schema",
+  "source": { "repo": "api", "file": "schema/order.json" },
+  "copies": [{ "repo": "web", "file": "**/order.json" }]
+}]
+```
+
+**Commands need approval.** `kk verify` lists commands nobody approved and stops. `kk register` lists a pack's check commands and approves exactly those. If one changes, `kk verify` refuses until you register again.
 
 ## Accounts
 

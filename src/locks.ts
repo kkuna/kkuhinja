@@ -186,10 +186,13 @@ export const pathsOverlap = (a: readonly string[], b: readonly string[]): boolea
   b.length === 0 ||
   a.some((left) => b.some((right) => left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`)));
 
+/** Thread ids run past a hundred characters, most of them the same in every thread. */
+const shortOwner = (owner: string): string => (owner.length > 32 ? `${owner.slice(0, 10)}…${owner.slice(-12)}` : owner);
+
 export const describeLock = (lock: Lock): string => {
   const minutes = Math.max(1, Math.round((lock.expiresAt - Date.now()) / 60_000));
   const what = lock.paths.length > 0 ? lock.paths.join(", ") : "everything";
-  return `${lock.repo}: ${what} in ${tilde(lock.checkout)}, held by ${lock.owner}${lock.task ? ` for ${lock.task}` : ""}, ${minutes} min left`;
+  return `${lock.repo}: ${what} in ${tilde(lock.checkout)}, held by ${shortOwner(lock.owner)}${lock.task ? ` for ${lock.task}` : ""}, ${minutes} min left`;
 };
 
 /** Other people's claims that touch `paths` of the caller's checkout of `repo`. */
@@ -243,12 +246,20 @@ export const acquire = (pack: Pack, input: AcquireInput): Result => {
   return { code: 0, text: `locked ${describeLock(lock)}`, data: lock };
 };
 
-export const release = (pack: Pack, input: { repo?: string | undefined; owner?: string | undefined; id?: number | undefined; force?: boolean }): Result => {
+export const release = (pack: Pack, input: { repo?: string | undefined; paths?: string[] | undefined; owner?: string | undefined; id?: number | undefined; force?: boolean }): Result => {
   if (input.repo) repoOf(pack, input.repo);
+  const named = (input.paths ?? []).map((file) => parseFileRef(pack, file.includes(":") || !input.repo ? file : `${input.repo}:${file}`));
+  /** Whether the paths asked for hold everything the claim does. */
+  const covers = (lock: Lock): boolean =>
+    named.length === 0 ||
+    named.some(({ repo, file }) => repo.id === lock.repo && file === "") ||
+    (lock.paths.length > 0 &&
+      lock.paths.every((held) => named.some(({ repo, file }) => repo.id === lock.repo && (held === file || held.startsWith(`${file}/`)))));
   const owner = currentOwner(input.owner);
   const { released, others } = transact((db) => {
     const locks = (db.prepare("SELECT * FROM locks WHERE pack = ?").all(pack.id) as unknown as Row[])
       .map(fromRow)
+      .filter(covers)
       .filter((lock) => (!input.repo || lock.repo === input.repo) && (input.id === undefined || lock.id === input.id));
     // Forcing needs a target, so that it cannot sweep away everybody's claims by accident.
     const mine = locks.filter((lock) => lock.owner === owner.id || (input.force === true && input.id !== undefined));
@@ -260,6 +271,9 @@ export const release = (pack: Pack, input: { repo?: string | undefined; owner?: 
       `not yours: ${describeLock(others[0]!)}`,
       `leave it, or if its owner is gone, kk lock release --id ${others[0]!.id} --force`,
     );
+  }
+  if (released.length === 0 && named.length > 0) {
+    throw new Refusal("no claim is held on just those paths", "kk lock status shows the claims; release one by the paths it was made with, or by --id");
   }
   return { code: 0, text: `released ${plural(released.length, "lock")}`, data: { released } };
 };

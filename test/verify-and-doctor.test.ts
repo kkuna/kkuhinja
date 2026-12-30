@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, test } from "node:test";
@@ -46,7 +47,7 @@ test("a passing and a failing check", async () => {
 test("commands of an unregistered or changed pack are not run", async () => {
   await pack({ test: `touch ${at("ran")}` });
   write(at("pack"), { "workspace.json": { id: "shop", repos: { api: { path: "../api", verify: { test: `touch ${at("ran")}; true` } } } } });
-  await assert.rejects(verify(await loadPack(at("pack"), dir), { target: "api" }), /changed since it was registered.*\n[^]*api in .*\n +test: touch/);
+  await assert.rejects(verify(await loadPack(at("pack"), dir), { target: "api" }), /changed since it was registered.*\n[^]*api in .*\n\+ +test: touch/);
   fs.rmSync(at("config"), { recursive: true });
   await assert.rejects(verify(await loadPack(at("pack"), dir), { target: "api" }), /not registered/);
   assert.equal(fs.existsSync(at("ran")), false);
@@ -63,7 +64,7 @@ test("a command cannot hide part of itself from the person approving it", async 
 test("a repo without checks fails, and skipping everything is not a pass", async () => {
   assert.equal((await run({})).code, 1);
   const skipped = await run({ lint: "false {files}" });
-  assert.deepEqual([skipped.code, skipped.verdict], [0, "NOTHING RAN"]);
+  assert.deepEqual([skipped.code, skipped.verdict], [1, "NOTHING RAN"]);
 });
 
 test("{files} holds changed files of the stack, relative to subdir and quoted", async () => {
@@ -123,7 +124,7 @@ test("without a target, touched repos are verified, and agent files fail it", as
   });
   await register(at("pack"));
   const shop = await loadPack(at("pack"), dir);
-  assert.equal(((await verify(shop)).data as { verdict: string }).verdict, "NOTHING RAN");
+  await assert.rejects(verify(shop), /no repo of the pack has a change/);
   write(at("api"), { "CLAUDE.md": "x" });
   const result = await verify(shop);
   assert.equal(result.code, 1);
@@ -133,7 +134,25 @@ test("without a target, touched repos are verified, and agent files fail it", as
 
 test("a malformed check is explained", async () => {
   await assert.rejects(pack({ test: { command: "x" } }), /check test of api has no command/);
+  await assert.rejects(pack({ test: { run: "x", warn_onyl: true } }), /unknown field warn_onyl/);
+  await assert.rejects(pack({ test: { run: "x", mode: "slow" } }), /a mode it cannot use: "slow"/);
   assert.equal(digestOf(`${"x\n".repeat(99)}`).length, 30);
+});
+
+test("doctor points out what the pack says in vain", async () => {
+  const shop = await pack({}, { rule_tag: ["x"], contracts: ["contracts/none.md"] });
+  const texts = (await diagnose(shop)).map((finding) => finding.text).join("\n");
+  assert.match(texts, /does not know: rule_tag/);
+  assert.match(texts, /contracts\/none\.md, which does not exist/);
+});
+
+test("a ticket without a brief is mentioned, and a closed pipe is not a crash", async () => {
+  await pack({ test: "true" });
+  assert.match(kk(at("api"), ["verify", "AB-99"]).out, /no brief for AB-99/);
+  const bin = path.join(import.meta.dirname, "../bin/kk");
+  const piped = spawnSync("sh", ["-c", `"${bin}" verify | true`], { cwd: at("api"), encoding: "utf8" });
+  assert.equal(piped.stderr, "");
+  assert.deepEqual(Object.keys(JSON.parse(kk(at("api"), ["verify", "nope", "--json"]).out)), ["refused", "next"]);
 });
 
 test("doctor checks identities against rules", async () => {
@@ -194,6 +213,13 @@ test("init beside repos keeps existing files and leaves the repos alone", async 
   assert.equal(side.trusted, true);
   assert.deepEqual((await scanFiles(side)).map((finding) => finding.level), ["ok"], "templates pass their own doctor");
   await assert.rejects(init({ cwd: at("api"), mode: "sidecar", repos: ["."] }), /contains the pack itself/);
+});
+
+test("init does not hide a pack that already covers the repo", async () => {
+  await pack({ test: "true" });
+  await assert.rejects(init({ cwd: at("api") }), /already covered by the pack/);
+  assert.equal(fs.existsSync(at("api/.kkuhinja")), false);
+  assert.equal((await init({ cwd: at("api"), mode: "in-repo", name: "own" })).code, 0);
 });
 
 test("setup finds a moved clone by its remote and keeps other local settings", async () => {

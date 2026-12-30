@@ -6,7 +6,7 @@ import { decide, memoryFile, recall, recallDecisions, staleDecisions, terms, vot
 import { loadPack } from "../src/pack.ts";
 import type { Pack } from "../src/types.ts";
 import { Refusal } from "../src/util.ts";
-import { makeRepo, sandbox, write } from "./helpers.ts";
+import { commit, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
 let n = 0;
@@ -43,6 +43,26 @@ test("a citation is matching, then changed, then unavailable", async () => {
   assert.equal(staleDecisions(pack).length, 1);
 });
 
+test("a note about another branch says so, and confirming accepts the file as it is", async () => {
+  const api = path.join(dir, "api");
+  sh(api, "checkout", "-q", "-b", "feature");
+  write(api, { "src/auth.py": "feature\n" });
+  await add("Webhook signature covers raw bytes", "x", ["api:src/auth.py"]);
+  commit(api, "feature");
+  sh(api, "checkout", "-q", "main");
+  const state = () => recallDecisions(pack, "webhook signature").items[0]!.citations[0]!.state;
+  assert.equal(state(), "elsewhere");
+  assert.equal(staleDecisions(pack).length, 0);
+  assert.doesNotMatch(recall(pack, "webhook signature").text, /CHECK BEFORE/);
+
+  sh(api, "checkout", "-q", "feature");
+  write(api, { "src/auth.py": "moved on\n" });
+  commit(api, "later");
+  assert.equal(state(), "changed", "this branch had that version and left it behind");
+  await vote(pack, "1", "confirm");
+  assert.equal(state(), "matching");
+});
+
 test("unrelated and barely related queries recall nothing", async () => {
   await add("Webhook signature covers raw bytes", "Parsing first breaks the HMAC.");
   await add("Refund totals use integer cents", "Floats drifted by a cent on partial refunds.");
@@ -71,14 +91,14 @@ test("results stay within four items and three kilobytes", async () => {
 
 test("votes suppress, and a tombstone removes", async () => {
   await add("Ledger rounding", "Round half to even.");
-  vote(pack, "1", "down");
+  await vote(pack, "1", "down");
   assert.deepEqual(titles("ledger rounding"), []);
-  vote(pack, "#1", "up");
+  await vote(pack, "#1", "up");
   assert.deepEqual(titles("ledger rounding"), ["Ledger rounding"]);
-  vote(pack, "1", "tombstone");
+  await vote(pack, "1", "tombstone");
   assert.deepEqual(titles("ledger rounding"), []);
-  assert.throws(() => vote(pack, "1", "up"), Refusal);
-  assert.throws(() => vote(pack, "1", "sideways"), Refusal);
+  await assert.rejects(vote(pack, "1", "up"), Refusal);
+  await assert.rejects(vote(pack, "1", "sideways"), Refusal);
 });
 
 test("a decision about a file being edited comes back without any shared word", async () => {

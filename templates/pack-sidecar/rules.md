@@ -1,6 +1,6 @@
 # Rules
 
-`kk preflight` shows a rule when its tag is `global`, the repo's id, or one of the repo's `rule_tags`. Keep each rule to something a reviewer can check.
+`kk preflight` shows a rule when its tag is `global`, the repo's id, or one of the repo's `rule_tags`. A rule without a tag is shown everywhere. Keep each rule to something a reviewer can check.
 
 ## BLOCK
 
@@ -10,3 +10,4 @@
 
 | Scope | Pattern | Where it lives | Why not | Use instead |
 |---|---|---|---|---|
+<!-- | `[global]` | `old_client()` | `src/legacy` | Leaks sockets | `new_client()` | -->

@@ -49,12 +49,12 @@ test("the handshake echoes a known version and offers its own for an unknown one
 test("tools answer in text only, and calls still running when stdin closes finish", async () => {
   const all = await talk([
     call(1, "kk_preflight"),
-    call(2, "kk_decide", { title: "Use cents", body: "Floats drift.", cite: ["api:a.py"] }),
+    call(2, "kk_decide", { title: "Use cents", body: "Floats drift.", cite: "api:a.py" }),
     call(3, "kk_verify"),
   ]);
   const by = (id: number) => all.find((message) => message.id === id).result;
   assert.match(by(1).content[0].text, /B-01 Rule/);
-  assert.match(by(2).content[0].text, /recorded #1/);
+  assert.match(by(2).content[0].text, /recorded #1 Use cents$/);
   assert.match(by(3).content[0].text, /FAIL test: exit 4/);
   assert.equal(by(3).isError, false, "a failed check is an answer");
   for (const id of [1, 2, 3]) assert.deepEqual(Object.keys(by(id)).sort(), ["content", "isError"]);

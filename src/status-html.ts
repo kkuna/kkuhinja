@@ -111,7 +111,7 @@ export const renderStatusHtml = (status: Status): string => {
   );
   const settled = status.pins.filter((pin) => pin.state === "ok").length;
   const decisions = status.decisions.map((decision) => {
-    const stale = decision.citations.filter((citation) => citation.state !== "matching");
+    const stale = decision.citations.filter((citation) => citation.state === "changed" || citation.state === "unavailable");
     const cites = decision.citations.map((citation) => `${citation.repo}:${citation.path}`).join(", ");
     return `<div>${escape(decision.title)}${stale.length > 0 ? ` <span class="warn">${stale.length} cited ${stale.length === 1 ? "file" : "files"} changed</span>` : ""}</div><div class="dim">${escape(truncate(decision.body, 220))}</div>${cites ? `<code class="dim">${escape(cites)}</code>` : ""}`;
   });

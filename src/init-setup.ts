@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { checkoutAt, git, normalizeRemote, originOf } from "./git.ts";
+import { checkoutAt, git, originOf } from "./git.ts";
 import { findPackRoot, IN_REPO_DIR, loadPack } from "./pack.ts";
-import { readRegistry, registerPack, unregisterPack } from "./registry.ts";
-import { commandLines } from "./verify.ts";
+import { packRootFor, readRegistry, registerPack, remoteOf, unregisterPack } from "./registry.ts";
+import { checksOf, commandLines } from "./verify.ts";
 import type { Pack, PackMode, RepoConfig, Result, WorkspaceConfig } from "./types.ts";
 import {
   deepMerge,
@@ -23,9 +23,9 @@ import {
 } from "./util.ts";
 
 export const register = async (target: string, cwd = process.cwd()): Promise<Result> => {
-  const pack = await loadPack(await findPackRoot({ pack: path.resolve(cwd, target), cwd }), cwd);
+  const pack = await loadPack(await findPackRoot({ pack: target, cwd }), cwd);
   const commands = commandLines(pack);
-  const entry = await registerPack(pack);
+  const entry = await registerPack(pack, commands);
   const missing = pack.repos.filter((repo) => !repo.exists);
   const lines = [
     `registered ${pack.id} (${pack.mode}) at ${tilde(pack.root)}`,
@@ -138,6 +138,15 @@ export const init = async (options: InitOptions = {}): Promise<Result> => {
   if (fs.existsSync(path.join(root, "workspace.local.json"))) {
     throw new Refusal(`${tilde(root)} has a workspace.local.json but no pack`, "remove it first: it would add to what the new pack runs");
   }
+  if (!options.mode) {
+    const covering = await packRootFor(readRegistry(), top);
+    if (covering) {
+      throw new Refusal(
+        `${tilde(top)} is already covered by the pack at ${tilde(covering)}`,
+        "use that one; --in-repo makes a second pack here, which would hide it",
+      );
+    }
+  }
   const id = slug(options.name ?? path.basename(top));
   const taken = readRegistry().packs[id];
   if (taken) throw new Refusal(`a pack named ${id} is already registered at ${tilde(taken.root)}`, "choose another with --name");
@@ -161,13 +170,15 @@ export const init = async (options: InitOptions = {}): Promise<Result> => {
   const file = path.join(root, "workspace.json");
   writeJson(file, { ...readJson<WorkspaceConfig>(file), repos });
   const pack = await loadPack(root, cwd);
-  await registerPack(pack);
   const commands = commandLines(pack);
+  await registerPack(pack, commands);
+  const bare = pack.repos.filter((repo) => checksOf(repo).length === 0).map((repo) => repo.id);
   return {
     code: 0,
     text: [
       `created ${mode} pack ${id} at ${tilde(root)}: ${written.join(", ")}`,
-      ...(commands.length > 0 ? ["kk verify will run:", ...commands] : ["no check commands yet: add them under repos.<id>.verify in workspace.json, then kk register"]),
+      ...(commands.length > 0 ? ["kk verify will run:", ...commands] : []),
+      ...(bare.length > 0 ? [`no checks found for ${bare.join(", ")}: add them under repos.<id>.verify in workspace.json, then kk register`] : []),
       ...(mode === "sidecar" && pack.repos.length === 0 ? ['no repos yet: add them under "repos" in workspace.json, then kk register'] : []),
     ].join("\n"),
     data: { id, mode, root, written, repos: Object.keys(repos) },
@@ -211,14 +222,16 @@ export interface SetupOptions {
 
 export const setup = async (pack: Pack, options: SetupOptions = {}): Promise<Result> => {
   const lines: string[] = [];
-  const org = pack.config.github?.client_org;
   const wanted = pack.repos
     .filter((repo) => !repo.exists)
-    .map((repo) => ({ repo, remote: normalizeRemote(repo.config.remote ?? (org ? `${org}/${repo.id}` : "")) }));
+    .map((repo) => ({ repo, remote: remoteOf(pack, repo) }));
   const overrides: Record<string, { path: string }> = {};
   if (wanted.length > 0) {
+    const extra = (options.searchDirs ?? []).map((dir) => path.resolve(expandHome(dir)));
+    const absent = extra.find((dir) => !fs.existsSync(dir));
+    if (absent) throw new Refusal(`${tilde(absent)} does not exist`, "pass a folder that holds your clones");
     const roots = [
-      ...(options.searchDirs ?? []).map((dir) => path.resolve(expandHome(dir))),
+      ...extra,
       path.dirname(pack.mode === "in-repo" ? path.dirname(pack.root) : pack.root),
     ];
     const clones = await Promise.all(findClones(roots).map(async (dir) => ({ dir, remote: await originOf(dir) })));
@@ -235,7 +248,7 @@ export const setup = async (pack: Pack, options: SetupOptions = {}): Promise<Res
       }
     }
   } else {
-    lines.push(`all ${plural(pack.repos.length, "repo")} are where the pack says`);
+    lines.push(`${plural(pack.repos.length, "repo")}, none missing`);
   }
 
   let current = pack;
@@ -250,11 +263,11 @@ export const setup = async (pack: Pack, options: SetupOptions = {}): Promise<Res
       if (!ignored.ok && (await checkoutAt(pack.root))) lines.push("warning: git does not ignore workspace.local.json there");
       current = await loadPack(pack.root);
       // Only the paths found above changed, so an approval given before still stands.
-      if (pack.trusted) await registerPack(current);
+      if (pack.trusted) await registerPack(current, commandLines(current));
     }
   }
   if (!pack.trusted) lines.push(`not approved to run its verify commands yet: read them, then kk register ${tilde(pack.root)}`);
-  else if (current === pack && !options.dryRun) await registerPack(pack);
+  else if (current === pack && !options.dryRun) await registerPack(pack, commandLines(pack));
 
   let command: string[] | null = null;
   if (options.wireT3) {

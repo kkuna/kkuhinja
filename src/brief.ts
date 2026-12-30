@@ -8,38 +8,53 @@ export interface Rules {
   block: string[];
   /** Patterns that exist in the code and must not be copied. */
   deprecated: string[];
+  /** Every tag the file uses, wanted or not. */
+  tags: string[];
 }
 
-const RULE = /^[-*] \*\*\[([^\]]+)\]/;
-const ROW = /^\|\s*`?\[([^\]]+)\]`?\s*\|/;
+const RULE = /^(?:[-*]|\d+[.)])\s+(?:\*\*)?(?:\[([^\]]+)\](?!\())?/;
+const DIVIDER = /^\|[\s:|-]+\|?\s*$/;
 
-const tagsIn = (text: string): string[] => text.split(/[,\s]+/).map((tag) => tag.toLowerCase());
+const tagsIn = (text: string): string[] => text.split(/[,\s]+/).filter(Boolean).map((tag) => tag.toLowerCase());
 
-/** The rules of `rules.md` tagged with any of `tags`; all of them when `tags` is null. */
+/**
+ * The rules of `rules.md` tagged with any of `tags`; all of them when `tags` is null. A rule
+ * without a tag holds everywhere: showing one too many is better than losing one.
+ */
 export const readRules = (pack: Pack, tags: ReadonlySet<string> | null): Rules => {
-  const wanted = (text: string): boolean => tags === null || tagsIn(text).some((tag) => tags.has(tag));
-  const rules: Rules = { block: [], deprecated: [] };
+  const used = new Set<string>();
+  const wanted = (text: string | undefined): boolean => {
+    const own = tagsIn(text ?? "global");
+    for (const tag of own) used.add(tag);
+    return tags === null || own.some((tag) => tags.has(tag));
+  };
+  const rules: Rules = { block: [], deprecated: [], tags: [] };
   let section: "block" | "deprecated" | null = null;
   let open = false;
-  for (const line of (readInside(pack.root, "rules.md") ?? "").split("\n")) {
-    if (/^#{1,3} /.test(line)) {
-      section = /^#+ .*\bBLOCK\b/.test(line) ? "block" : /^#+ .*\bDEPRECATED\b/i.test(line) ? "deprecated" : null;
+  let blank = true;
+  const lines = (readInside(pack.root, "rules.md") ?? "").replace(/<!--[\s\S]*?-->/g, "").split("\n");
+  lines.forEach((line, index) => {
+    if (/^#{1,6} /.test(line)) {
+      section = /\bblock/i.test(line) ? "block" : /\bdeprecated\b|\bdo not copy\b/i.test(line) ? "deprecated" : null;
       open = false;
     } else if (section === "block") {
       const rule = RULE.exec(line);
       if (rule) {
-        open = wanted(rule[1]!);
-        if (open) rules.block.push(line.replace(/^[-*] /, ""));
-      } else if (open && /^\s+\S/.test(line)) {
-        rules.block[rules.block.length - 1] += `\n${line}`;
-      } else if (line.trim()) {
+        open = wanted(rule[1]);
+        if (open) rules.block.push(line.replace(/^(?:[-*]|\d+[.)])\s+/, ""));
+      } else if (line.trim() && !/^\s/.test(line) && blank) {
+        // A paragraph of its own is about the list, not part of a rule.
         open = false;
+      } else if (open && line.trim()) {
+        rules.block[rules.block.length - 1] += `\n${/^\s/.test(line) ? line : `  ${line}`}`;
       }
-    } else if (section === "deprecated") {
-      const row = ROW.exec(line);
-      if (row && wanted(row[1]!)) rules.deprecated.push(line);
+    } else if (section === "deprecated" && line.startsWith("|") && !DIVIDER.test(line) && !DIVIDER.test(lines[index + 1] ?? "")) {
+      const scope = (line.split("|")[1] ?? "").replace(/[`*[\]]/g, "").trim();
+      if (wanted(scope || undefined)) rules.deprecated.push(line);
     }
-  }
+    blank = !line.trim();
+  });
+  rules.tags = [...used];
   return rules;
 };
 
@@ -59,6 +74,8 @@ export interface Brief {
   title: string;
   /** Repos named on its `Primary Repo` line. */
   repos: string[];
+  /** Names on that line that are no repo of the pack. */
+  unknownRepos: string[];
 }
 
 export const readBrief = (pack: Pack, target: string): Brief | null => {
@@ -82,5 +99,6 @@ export const readBrief = (pack: Pack, target: string): Brief | null => {
     text,
     title: (/^#\s+(.+)$/m.exec(text)?.[1] ?? name).trim(),
     repos: pack.repos.filter((repo) => words.has(repo.id)).map((repo) => repo.id),
+    unknownRepos: [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]!).filter((name) => !pack.repos.some((repo) => repo.id === name)),
   };
 };

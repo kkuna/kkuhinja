@@ -163,6 +163,7 @@ const render = (pack: Pack, data: PreflightData, repos: Repo[], compact: boolean
   }
 
   section("Needs attention", [
+    ...(data.brief?.unknownRepos ?? []).map((name) => `- BRIEF ${data.brief!.file} names ${name}, which is no repo of this pack`),
     ...data.conflicts.map((lock) => `- LOCKED ${describeLock(lock)}. Do not wait for it: use another worktree or other paths.`),
     ...data.contractProblems.map((pin) => `- CONTRACT ${describePin(pin)}`),
     ...data.pollution.map((entry) => `- AGENT FILE ${entry.repo}: ${entry.path} (${entry.reason})`),

@@ -108,7 +108,7 @@ test("implement briefs from the pack, sends failures back, and passes once fixed
     return built(tree);
   };
   const result = await start("kk-implement", { repo: "api", task: "Make it better", folder: api });
-  assert.equal(result.verdict, "PASS");
+  assert.equal(result.summary, "done");
   assert.deepEqual(calls.map((call) => call.name), ["implement", "fix-1"]);
   assert.match(calls[0]!.brief, /B-01 Rule/);
   assert.deepEqual(calls[0]!.workspace, { type: "worktree", baseRef: "origin/main", startFromOrigin: true });

@@ -1,12 +1,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { git, sha256File } from "./git.ts";
+import { git, gitNow, sha256File } from "./git.ts";
 import { parseFileRef, repoOf } from "./pack.ts";
 import type { Pack, Result } from "./types.ts";
-import { dataDir, oneLine, Refusal, truncate } from "./util.ts";
+import { dataDir, oneLine, plural, Refusal, truncate } from "./util.ts";
 
-export type Freshness = "matching" | "changed" | "unavailable";
+/** `elsewhere`: the version the decision was about is committed, but not on this branch. */
+export type Freshness = "matching" | "changed" | "elsewhere" | "unavailable";
 export interface Citation {
   repo: string;
   path: string;
@@ -44,7 +45,7 @@ CREATE TABLE IF NOT EXISTS citations (
   repo TEXT NOT NULL,
   path TEXT NOT NULL,
   sha256 TEXT NOT NULL,
-  commit_sha TEXT,
+  blob TEXT,
   PRIMARY KEY (decision_id, repo, path)
 ) STRICT;`;
 
@@ -92,6 +93,7 @@ interface CitationRow {
   repo: string;
   path: string;
   sha256: string;
+  blob: string | null;
 }
 type Stored = Omit<Decision, "citations"> & { cited: CitationRow[] };
 
@@ -115,16 +117,29 @@ const readAll = (pack: Pack): Stored[] =>
     }));
   }) ?? [];
 
+/** Why a cited file differs: it moved on, or this branch never had the version that was cited. */
+const whyDifferent = (repo: string, { path: file, blob }: CitationRow): Freshness => {
+  if (!blob || gitNow(repo, ["cat-file", "-t", blob]) !== "blob") return "changed";
+  const here = gitNow(repo, ["log", "--format=%h", "-1", `--find-object=${blob}`, "HEAD", "--", file]);
+  if (here !== "") return "changed";
+  const anywhere = gitNow(repo, ["log", "--format=%h", "-1", "--all", `--find-object=${blob}`, "--", file]);
+  return anywhere ? "elsewhere" : "changed";
+};
+
 /** Hashes the cited files as they are on disk now. */
 const checkCitations = (pack: Pack, { cited, ...decision }: Stored): Decision => ({
   ...decision,
-  citations: cited.map(({ repo: repoId, path: file, sha256 }) => {
-    const repo = pack.repos.find((candidate) => candidate.id === repoId);
-    const current = repo?.exists ? sha256File(path.join(repo.path, file)) : null;
-    const state = current === null ? "unavailable" : current === sha256 ? "matching" : "changed";
-    return { repo: repoId, path: file, state };
+  citations: cited.map((citation) => {
+    const repo = pack.repos.find((candidate) => candidate.id === citation.repo);
+    const current = repo?.exists ? sha256File(path.join(repo.path, citation.path)) : null;
+    const state: Freshness =
+      current === citation.sha256 ? "matching" : !repo?.exists ? "unavailable" : whyDifferent(repo.path, citation) === "elsewhere" ? "elsewhere" : current === null ? "unavailable" : "changed";
+    return { repo: citation.repo, path: citation.path, state };
   }),
 });
+
+export const isStale = (decision: Decision): boolean =>
+  decision.citations.some((citation) => citation.state === "changed" || citation.state === "unavailable");
 
 const STOPWORDS = new Set(
   `a about after all also an and any are as at be because been before but by can could did do does each else even
@@ -214,8 +229,8 @@ export const recallDecisions = (
 };
 
 const renderDecision = (decision: Decision): string => {
-  const cited = decision.citations.map((c) => `${c.repo}:${c.path} [${c.state}]`);
-  const stale = decision.citations.some((c) => c.state !== "matching");
+  const cited = decision.citations.map((c) => `${c.repo}:${c.path} [${c.state === "elsewhere" ? "about a version on another branch" : c.state}]`);
+  const stale = isStale(decision);
   return [
     `#${decision.id} ${truncate(oneLine(decision.title), 160)} (${decision.createdAt.slice(0, 10)}${stale ? ", CHECK BEFORE TRUSTING: a cited file changed or is gone" : ""})`,
     `   ${truncate(oneLine(decision.body), MAX_BODY)}`,
@@ -238,7 +253,7 @@ export const recentDecisions = (pack: Pack, limit: number): Decision[] =>
 export const staleDecisions = (pack: Pack): Decision[] =>
   readAll(pack)
     .map((decision) => checkCitations(pack, decision))
-    .filter((decision) => decision.citations.some((c) => c.state !== "matching"));
+    .filter(isStale);
 
 export const recall = (pack: Pack, query: string, options: RecallOptions = {}): Result => {
   if (!query.trim()) throw new Refusal("recall needs words to look for", 'kk recall "<words>"');
@@ -252,6 +267,11 @@ export const recall = (pack: Pack, query: string, options: RecallOptions = {}): 
 
 const SECRET =
   /-----BEGIN [A-Z ]*PRIVATE KEY|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}|\bsk-[\w-]{20,}|\bxox[abprs]-[\w-]{10,}|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\./;
+
+const blobOf = async (repo: string, file: string): Promise<string | null> => {
+  const blob = await git(repo, ["hash-object", "--", file]);
+  return blob.ok ? blob.out : null;
+};
 
 export interface DecideInput {
   title: string;
@@ -278,8 +298,7 @@ export const decide = async (pack: Pack, input: DecideInput): Promise<Result> =>
       const { repo, file } = parseFileRef(pack, ref);
       const sha256 = sha256File(path.join(repo.path, file));
       if (!sha256) throw new Refusal(`${ref} is not a readable file`, "cite a file that exists");
-      const head = await git(repo.path, ["rev-parse", "HEAD"]);
-      return { repo: repo.id, file, sha256, commit: head.ok ? head.out : null };
+      return { repo: repo.id, file, sha256, blob: await blobOf(repo.path, file) };
     }),
   );
   const unique = cited.filter(({ repo, file }) => !seen.has(`${repo}:${file}`) && seen.add(`${repo}:${file}`));
@@ -291,7 +310,7 @@ export const decide = async (pack: Pack, input: DecideInput): Promise<Result> =>
         .prepare("INSERT INTO decisions (title, body, tags, thread, created_at) VALUES (?, ?, ?, ?, ?)")
         .run(title, body, tags.join(","), process.env.T3CODE_THREAD_ID ?? null, new Date().toISOString());
       const citation = db.prepare("INSERT INTO citations VALUES (?, ?, ?, ?, ?)");
-      for (const c of unique) citation.run(added.lastInsertRowid, c.repo, c.file, c.sha256, c.commit);
+      for (const c of unique) citation.run(added.lastInsertRowid, c.repo, c.file, c.sha256, c.blob);
       db.exec("COMMIT");
       return Number(added.lastInsertRowid);
     } catch (error) {
@@ -307,10 +326,30 @@ export const decide = async (pack: Pack, input: DecideInput): Promise<Result> =>
   };
 };
 
-export const vote = (pack: Pack, id: string, choice: string): Result => {
+/** Someone read the note against its files as they are now, and it still holds. */
+const confirm = async (pack: Pack, number: number): Promise<Result> => {
+  const decision = readAll(pack).find((candidate) => candidate.id === number);
+  if (!decision) throw new Refusal(`pack ${pack.id} has no decision #${number}`, "kk recall shows the ids");
+  const now = await Promise.all(
+    decision.cited.map(async ({ repo: repoId, path: file }) => {
+      const repo = repoOf(pack, repoId);
+      const sha256 = sha256File(path.join(repo.path, file));
+      if (!sha256) throw new Refusal(`${repoId}:${file} is not here to confirm it against`, `kk vote ${number} tombstone, and kk decide it again for the right file`);
+      return { repoId, file, sha256, blob: await blobOf(repo.path, file) };
+    }),
+  );
+  withDatabase(pack, "write", (db) => {
+    const update = db.prepare("UPDATE citations SET sha256 = ?, blob = ? WHERE decision_id = ? AND repo = ? AND path = ?");
+    for (const { repoId, file, sha256, blob } of now) update.run(sha256, blob, number, repoId, file);
+  });
+  return { code: 0, text: `#${number} confirmed for ${plural(now.length, "file")} as they are now`, data: { id: number, choice: "confirm" } };
+};
+
+export const vote = async (pack: Pack, id: string, choice: string): Promise<Result> => {
+  if (choice === "confirm" && /^#?\d+$/.test(id)) return confirm(pack, Number(id.replace("#", "")));
   const column = { up: "helpful = helpful + 1", down: "unhelpful = unhelpful + 1", tombstone: "tombstoned_at = datetime('now')" }[choice];
   if (!column || !/^#?\d+$/.test(id)) {
-    throw new Refusal(`cannot vote ${choice || "nothing"} on ${id || "nothing"}`, "kk vote <id> <up|down|tombstone>");
+    throw new Refusal(`cannot vote ${choice || "nothing"} on ${id || "nothing"}`, "kk vote <id> <up|down|confirm|tombstone>");
   }
   const number = Number(id.replace("#", ""));
   const changed = withDatabase(pack, "read", (db) =>

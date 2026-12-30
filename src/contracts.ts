@@ -121,7 +121,7 @@ export const checkAllParity = async (pack: Pack): Promise<ParityStatus[]> => {
 };
 
 export const describePin = ({ pin, state, detail }: PinStatus): string =>
-  `${state.padEnd(11)} ${pin.repo}:${pin.file}${detail ? ` (${detail})` : ""}${state === "drifted" && pin.contract_doc ? ` see ${pin.contract_doc}` : ""}`;
+  `${state.padEnd(11)} ${pin.group ? `[${pin.group}] ` : ""}${pin.repo}:${pin.file}${detail ? ` (${detail})` : ""}${state === "drifted" && pin.contract_doc ? ` see ${pin.contract_doc}` : ""}`;
 
 export const contractStatus = async (pack: Pack): Promise<Result> => {
   const [pins, parity] = await Promise.all([checkPins(pack), checkAllParity(pack)]);

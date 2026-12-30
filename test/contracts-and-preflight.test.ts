@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { beforeEach, test } from "node:test";
 import { readBrief, readRules } from "../src/brief.ts";
 import { checkAllParity, checkPins, contractStatus, pinContract, readManifest, syncContracts } from "../src/contracts.ts";
+import { diagnose } from "../src/doctor.ts";
 import { register } from "../src/init-setup.ts";
 import { acquire } from "../src/locks.ts";
 import { decide } from "../src/memory.ts";
@@ -11,6 +12,7 @@ import { loadPack } from "../src/pack.ts";
 import { checkPollution } from "../src/pollution.ts";
 import { preflight, type PreflightData } from "../src/preflight.ts";
 import type { Pack } from "../src/types.ts";
+import { verify } from "../src/verify.ts";
 import { Refusal } from "../src/util.ts";
 import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
@@ -73,6 +75,35 @@ test("rules are picked by tag and keep their continuation lines", async () => {
   assert.equal(readRules(await load(), null).block.length, 4);
 });
 
+test("no rule is lost to how it is written", async () => {
+  write(packDir(), {
+    "rules.md": `## Block
+
+<!-- - **[global] Example:** not a rule. -->
+- No tag at all
+- [backend] Tag without bold
+1. **[backend] Numbered**
+- **[backend] Wrapped** first
+second line, not indented
+- **[nobody] Unknown tag**
+
+Closing words.
+
+## Do not copy
+
+| Scope | Pattern | Where | Why | Instead |
+|---|---|---|---|---|
+| api | bare scope | x | y | z |
+| \`backend\` | ticks only | x | y | z |
+`,
+  });
+  const pack = await load();
+  const rules = readRules(pack, new Set(["global", "backend", "api"]));
+  assert.deepEqual(rules.block, ["No tag at all", "[backend] Tag without bold", "**[backend] Numbered**", "**[backend] Wrapped** first\n  second line, not indented"]);
+  assert.equal(rules.deprecated.length, 2);
+  assert.ok((await diagnose(pack)).some((finding) => /tag nobody/.test(finding.text)));
+});
+
 test("a brief names whole repo ids only, and the template is not a brief", async () => {
   const pack = await load();
   assert.deepEqual(readBrief(pack, "ab-1")!.repos, ["api-admin"]);
@@ -94,7 +125,7 @@ test("pin, drift, sync", async () => {
   sh(at("api"), "update-ref", "refs/remotes/origin/main", "HEAD");
   const drifted = await contractStatus(pack);
   assert.equal(drifted.code, 1);
-  assert.match(drifted.text, /drifted +api:schema\.json \(\w+ -> \w+: \w+ grow schema\)/);
+  assert.match(drifted.text, /drifted +\[schema\] api:schema\.json \(\w+ -> \w+: \w+ grow schema\)/);
 
   await assert.rejects(syncContracts(pack, [], false), Refusal);
   assert.match((await syncContracts(pack, ["api:schema.json"], false)).text, /1 pin moved/);
@@ -222,6 +253,12 @@ test("preflight warns about a lock only when it is in the way", async () => {
   assert.equal(await conflicts([]), 1);
   assert.equal(await conflicts(["src/a.py"]), 1);
   assert.equal(await conflicts(["schema.json"]), 0);
+});
+
+test("a repo misspelt in a brief is named", async () => {
+  write(packDir(), { "plans/AB-3.md": "# AB-3 x\n- **Primary Repo(s):** `apii`\n" });
+  assert.match((await preflight(await load(), { target: "AB-3" })).text, /BRIEF plans\/AB-3\.md names apii/);
+  await assert.rejects(verify(await load(), { target: "AB-3" }), /names apii, which is no repo/);
 });
 
 test("preflight handles unknown targets, missing repos and tickets without a brief", async () => {

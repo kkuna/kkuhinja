@@ -5,6 +5,7 @@
 ## Working here
 
 - Node 24 runs the TypeScript in `src/` directly. There is no build and there are no runtime dependencies. Keep both true. Only erasable syntax works: no `enum`, `namespace` or parameter properties.
+- Run `npm install` once: the tests and the typecheck need the development dependencies.
 - `npm run check` typechecks and runs every test. Tests use throwaway folders and never touch the real registry, home folder or git config: call `sandbox()` first in a test file.
 - Commands return a `Result` (`code`, `text`, `data`) and print nothing. `src/cli.ts` and `src/mcp.ts` do the printing.
 - Something the caller must do differently is a `Refusal` with a `next` step, exit code 2. Never wait, poll or retry on another agent's behalf.

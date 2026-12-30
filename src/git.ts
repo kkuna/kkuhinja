@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -54,6 +54,16 @@ export const git = (cwd: string, args: string[], timeout = 15_000): Promise<GitO
     );
     child.stdin?.end();
   });
+
+/** `git()` for the few places that cannot wait on a promise. Null on failure. */
+export const gitNow = (cwd: string, args: string[]): string | null => {
+  const ran = spawnSync("git", [...SAFE, "-C", cwd, ...args], {
+    encoding: "utf8",
+    timeout: 10_000,
+    env: cleanEnv({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" }),
+  });
+  return ran.status === 0 ? ran.stdout.trim() : null;
+};
 
 export interface Checkout {
   toplevel: string;
