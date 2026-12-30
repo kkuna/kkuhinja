@@ -76,6 +76,24 @@ test("a check that writes into another repo being verified is caught", async () 
   await register(at("pack"));
   const result = await verify(await loadPack(at("pack"), dir), { target: "api", repos: ["web"], expectClean: true });
   assert.match(result.text, /FAIL api: the checks changed stray/);
+  fs.rmSync(at("api/stray"));
+  const alone = await verify(await loadPack(at("pack"), dir), { target: "web", expectClean: true });
+  assert.match(alone.text, /FAIL api: the checks changed stray/, "also when api is not being verified");
+});
+
+test("what an earlier repo's check generates counts as a change in the next", async () => {
+  makeRepo(at("web"));
+  write(at("pack"), {
+    "workspace.json": { id: "shop", repos: { api: { path: "../api", verify: { gen: "echo x > ../web/new.ts" } }, web: { path: "../web", verify: { test: { run: "false", when: ["new.ts"] } } } } },
+  });
+  await register(at("pack"));
+  assert.match((await verify(await loadPack(at("pack"), dir), { target: "api", repos: ["web"] })).text, /FAIL test: exit 1/);
+});
+
+test("a contract that could not be checked is in the data too", async () => {
+  write(at("pack"), { "contracts/manifest.json": { watched_files: [{ repo: "gone", ref: "HEAD", file: "x.json", pinned_blob: "beef" }] } });
+  const result = await verify(await pack({ test: "true" }), { target: "api" });
+  assert.deepEqual((result.data as { unchecked: string[] }).unchecked, ["gone:x.json"]);
 });
 
 test("interrupting several runs in one process ends all of them", async () => {

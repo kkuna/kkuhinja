@@ -136,12 +136,29 @@ export const loadPack = async (
     const clones = repos.filter(
       (repo, index) => registered?.entry.repos[repo.id] === here.commonDir || (remote !== null && known[index] === remote),
     );
-    if (clones.length === 1) Object.assign(clones[0]!, { path: here.toplevel, commonDir: here.commonDir, exists: true, otherClone: true });
+    // Several entries may be parts of one repo. Several clones of it are something else: which one
+    // this stands in for is anybody's guess.
+    if (new Set(clones.map((repo) => repo.configuredPath)).size > 1) {
+      throw new Refusal(
+        `${tilde(here.toplevel)} could be ${clones.map((repo) => repo.id).join(" or ")} of pack ${id}`,
+        "work in one of the folders the pack names, or give this one its own entry",
+      );
+    }
+    for (const repo of clones) Object.assign(repo, { path: here.toplevel, commonDir: here.commonDir, exists: true, otherClone: true });
   }
   // A remote finds the pack, but anyone can write one into a folder: approval is per clone.
   const seen = (dir: string | null): boolean => dir === null || (registered?.entry.clones ?? []).includes(dir);
   for (const repo of repos) repo.approved = repo.commonDir !== null && seen(repo.commonDir);
-  const currentRepo = repos.find((repo) => repo.commonDir && repo.commonDir === here?.commonDir) ?? null;
+  // Of several parts of one repo, the innermost the caller is in.
+  const start = realpath(cwd);
+  const currentRepo =
+    repos
+      .filter((repo) => repo.commonDir && repo.commonDir === here?.commonDir)
+      .sort((a, b) => depth(b) - depth(a))[0] ?? null;
+  function depth(repo: Repo): number {
+    const part = path.join(repo.path, repo.config.subdir ?? "");
+    return isInside(start, part) ? part.length : 0;
+  }
   const packClone = (await checkoutAt(root))?.commonDir ?? null;
   return {
     id,

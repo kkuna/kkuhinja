@@ -134,7 +134,8 @@ export const handler = (defaultPack?: string): ((method: string, params: Args) =
       const name = text(params, "name") ?? "";
       const tool = Object.hasOwn(known, name) ? known[name] : undefined;
       if (!tool) throw new RpcError(INVALID_PARAMS, `unknown tool ${name}`);
-      const args = isRecord(params.arguments) ? params.arguments : {};
+      if (params.arguments !== undefined && !isRecord(params.arguments)) throw new RpcError(INVALID_PARAMS, "arguments must be an object");
+      const args = params.arguments ?? {};
       const reply = (body: string, isError: boolean) => ({ content: [{ type: "text", text: body }], isError });
       const missing = tool.required?.find((key) => args[key] === undefined);
       if (missing) return reply(`refused: ${name} needs ${missing}\nnext: pass it`, true);

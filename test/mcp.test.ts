@@ -72,11 +72,12 @@ test("bad input gets an error and the server carries on", async () => {
     call(7, "kk_verify", { target: ["api"] }),
     call(8, "kk_decide", { title: "no body" }),
     call(9, "kk_decide", { title: "t", body: "b", cite: [1] }),
+    { id: 10, method: "tools/call", params: { name: "kk_verify", arguments: ["api"] } },
     { id: 5, result: {} },
     { id: 6, method: "ping" },
   ]);
   const code = (id: number | null) => all.find((message) => message.id === id)?.error?.code;
-  assert.deepEqual([code(null), code(1), code(2)], [-32700, -32601, -32602]);
+  assert.deepEqual([code(null), code(1), code(2), code(10)], [-32700, -32601, -32602, -32602]);
   assert.match(all.find((message) => message.id === 3).result.content[0].text, /takes no wat/);
   assert.match(all.find((message) => message.id === 4).result.content[0].text, /^refused: no pack covers/);
   assert.deepEqual(all.find((message) => message.id === 6).result, {});
@@ -84,5 +85,5 @@ test("bad input gets an error and the server carries on", async () => {
   assert.match(said(7), /target must be a string/);
   assert.match(said(8), /needs body/);
   assert.match(said(9), /cite is not a list of strings/);
-  assert.equal(all.length, 9);
+  assert.equal(all.length, 10);
 });

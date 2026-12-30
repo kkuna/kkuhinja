@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
+import { register } from "../src/init-setup.ts";
 import { acquire, activeLocks, collectLocks, pathsOverlap, release } from "../src/locks.ts";
 import { loadPack } from "../src/pack.ts";
 import type { Pack } from "../src/types.ts";
@@ -75,8 +76,30 @@ test("two packs on one checkout see each other's claims", async () => {
   assert.equal(activeLocks(ops).length, 1);
 });
 
+test("releasing a path in one worktree leaves the same path claimed in another", async () => {
+  claim("ann", ["src"]);
+  const tree = path.join(dir, "tree");
+  sh(path.join(dir, "api"), "worktree", "add", "-q", "-b", "x", tree);
+  const there = await loadPack(path.join(dir, "pack"), tree);
+  acquire(there, { owner: "ann", paths: ["src"] });
+  release(there, { owner: "ann", paths: ["src"] });
+  assert.deepEqual(activeLocks(pack).map((lock) => lock.checkout), [path.join(dir, "api")]);
+});
+
+test("a pack may be called locks", async () => {
+  write(path.join(dir, "pack"), { "workspace.json": { id: "locks", repos: { api: { path: "../api" } } } });
+  await register(path.join(dir, "pack"));
+  acquire(await loadPack(path.join(dir, "pack"), dir), { repo: "api", owner: "ann" });
+  write(path.join(dir, "pack"), { "workspace.json": { id: "other", repos: { api: { path: "../api" } } } });
+  await register(path.join(dir, "pack"));
+  const renamed = await loadPack(path.join(dir, "pack"), dir);
+  assert.throws(() => acquire(renamed, { repo: "api", owner: "bob" }), /held by ann/);
+});
+
 test("on a file system that folds case, so do claims", (t) => {
   if (!fs.existsSync(path.join(dir, "API"))) return t.skip("this one does not");
+  claim("cid", ["Docs"]);
+  assert.equal((release(pack, { owner: "cid", repo: "api", paths: ["docs"] }).data as { released: unknown[] }).released.length, 1);
   claim("ann", ["Temp/File.ts"]);
   assert.throws(() => claim("bob", ["temp/file.ts"]), /locked/);
 });

@@ -30,12 +30,19 @@ export const readRules = (pack: Pack, tags: ReadonlySet<string> | null): Rules =
   };
   const rules: Rules = { block: [], deprecated: [], tags: [] };
   let section: "block" | "deprecated" | null = null;
+  let level = 0;
   let open = false;
   let blank = true;
   const lines = (readInside(pack.root, "rules.md") ?? "").replace(/<!--[\s\S]*?-->/g, "").split("\n");
   lines.forEach((line, index) => {
-    if (/^#{1,6} /.test(line)) {
-      section = /\bblock/i.test(line) ? "block" : /\bdeprecated\b|\bdo not copy\b/i.test(line) ? "deprecated" : null;
+    const heading = /^(#{1,6}) /.exec(line)?.[1]?.length;
+    if (heading) {
+      const named = /\bdeprecated\b|\bdo not copy\b/i.test(line) ? "deprecated" : /\bblock(?:s|ers?|ing)?\b/i.test(line) ? "block" : null;
+      // A heading below the section's own only divides it.
+      if (named || heading <= level) {
+        section = named;
+        level = heading;
+      }
       open = false;
     } else if (section === "block") {
       const rule = RULE.exec(line);

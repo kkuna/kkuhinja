@@ -63,6 +63,15 @@ test("a note about another branch says so, and confirming accepts the file as it
   assert.equal(state(), "matching");
 });
 
+test("a version that is only in a stash is not on another branch", async () => {
+  const api = path.join(dir, "api");
+  write(api, { "src/auth.py": "stashed\n" });
+  sh(api, "add", "-A");
+  await add("Webhook signature covers raw bytes", "x", ["api:src/auth.py"]);
+  sh(api, "stash", "push", "-q");
+  assert.match(recall(pack, "webhook signature").text, /CHECK BEFORE TRUSTING/);
+});
+
 test("unrelated and barely related queries recall nothing", async () => {
   await add("Webhook signature covers raw bytes", "Parsing first breaks the HMAC.");
   await add("Refund totals use integer cents", "Floats drifted by a cent on partial refunds.");

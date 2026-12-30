@@ -2,7 +2,7 @@ import * as path from "node:path";
 import { readBrief, readRules, ruleTags, type Brief, type Rules } from "./brief.ts";
 import { checkPins, describePin, type PinStatus } from "./contracts.ts";
 import { repoStatus, type RepoStatus } from "./git.ts";
-import { activeLocks, conflictsWith, currentOwner, describeLock, type Lock } from "./locks.ts";
+import { activeLocks, conflictsWith, currentOwner, claimPaths, describeLock, type Lock } from "./locks.ts";
 import { recallDecisions, recentDecisions, renderDecisions, type Decision } from "./memory.ts";
 import { parseFileRef, repoOf } from "./pack.ts";
 import { checkPollution, type Violation } from "./pollution.ts";
@@ -114,7 +114,7 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
   const conflicts = repos.flatMap((repo) => {
     const planned = paths.filter((entry) => entry.repo === repo).map((entry) => entry.file);
     // With paths named for other repos only, this one is not going to be edited.
-    return paths.length > 0 && planned.length === 0 ? [] : conflictsWith(locks, repo, planned, owner);
+    return paths.length > 0 && planned.length === 0 ? [] : conflictsWith(locks, repo, claimPaths(planned), owner);
   });
 
   const query = [brief ? topicOf(brief) : "", ...paths.map((entry) => entry.file)].join(" ").trim();

@@ -178,7 +178,7 @@ const commands: Record<string, Command> = {
   },
   verify: {
     usage: "verify [ticket-or-repo] [--repo <id>...] [--fast] [--cleanliness-only] [--expect-clean]",
-    about: "Run the repo's own checks, then contract, copy and agent-file checks.",
+    about: "Run the repo's own checks, then contract, copy and agent-file checks. --expect-clean fails if any repo of the pack changes meanwhile.",
     options: { repo: strings, fast: boolean, "cleanliness-only": boolean, "expect-clean": boolean },
     args: 1,
     run: async ([target], values) => {

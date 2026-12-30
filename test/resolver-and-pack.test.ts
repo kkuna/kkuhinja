@@ -115,6 +115,46 @@ test("a moved or second clone is the same repo, and is the one worked on", async
   assert.equal((await openPack({ cwd: path.join(dir, "moved") })).currentRepo, "api");
 });
 
+test("approving changed commands from one clone does not approve them for another", async () => {
+  const root = sidecar();
+  const api = path.join(dir, "code/api");
+  const url = `https://github.com/acme/both-${n}.git`;
+  sh(api, "remote", "add", "origin", url);
+  await register(root);
+  const second = path.join(dir, "second");
+  sh(dir, "clone", "-q", api, second);
+  sh(second, "remote", "set-url", "origin", url);
+  await register(root, second);
+  const config = JSON.parse(fs.readFileSync(path.join(root, "workspace.json"), "utf8"));
+  config.repos.web.verify.test = "something new";
+  write(root, { "workspace.json": config });
+  await register(root, api);
+  assert.equal((await openPack({ cwd: api })).trusted, true);
+  assert.equal((await openPack({ cwd: second })).trusted, false);
+});
+
+test("parts of one repo all follow the caller's clone; two clones of one are ambiguous", async () => {
+  const url = `https://github.com/acme/mono-${n}.git`;
+  const mono = makeRepo(path.join(dir, "mono"), { "a/x": "", "b/x": "" });
+  sh(mono, "remote", "add", "origin", url);
+  const clone = (to: string) => {
+    sh(dir, "clone", "-q", mono, path.join(dir, to));
+    sh(path.join(dir, to), "remote", "set-url", "origin", url);
+    return path.join(dir, to);
+  };
+  const root = path.join(dir, "p");
+  write(root, { "workspace.json": { id: `mono-${n}`, repos: { a: { path: "../mono", subdir: "a" }, b: { path: "../mono", subdir: "b" } } } });
+  await register(root);
+  const second = clone("second");
+  const pack = await openPack({ cwd: path.join(second, "b") });
+  assert.deepEqual(pack.repos.map((repo) => repo.path), [second, second]);
+  assert.equal(pack.currentRepo, "b");
+  clone("third");
+  write(root, { "workspace.json": { id: `mono-${n}`, repos: { a: { path: "../mono" }, c: { path: "../third" } } } });
+  await register(root);
+  await assert.rejects(openPack({ cwd: second }), /could be a or c/);
+});
+
 test("a second clone is found by its remote, and approved only by registering it", async () => {
   const repo = makeRepo(path.join(dir, "solo"), {
     ".kkuhinja/workspace.json": { id: "solo", repos: { solo: { path: "..", verify: { test: "true" } } } },

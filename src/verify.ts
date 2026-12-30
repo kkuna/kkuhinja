@@ -329,6 +329,9 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   const results: CheckResult[] = [];
   const revisions: { repo: string; path: string; head: string; uncommitted: number }[] = [];
   // All of it before the first command runs: a check may well write into another repo.
+  // With --expect-clean that goes for every repo of the pack, verified or not.
+  const others = options.expectClean ? pack.repos.filter((repo) => repo.exists && !repos.includes(repo)) : [];
+  const beforeOthers = await Promise.all(others.map(snapshot));
   const plans = new Map(
     await Promise.all(
       repos.filter((repo) => repo.exists).map(async (repo) => {
@@ -338,14 +341,16 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       }),
     ),
   );
-  for (const repo of repos) {
+  for (const [index, repo] of repos.entries()) {
     const plan = plans.get(repo.id);
     if (!plan) {
       results.push({ repo: repo.id, name: "checkout", state: "fail", detail: "the repo is not on this machine", digest: [], seconds: 0 });
       say(`FAIL ${repo.id}: the repo is not on this machine`);
       continue;
     }
-    const { checks, changed, before } = plan;
+    const { checks, before } = plan;
+    // An earlier repo's checks may have changed this one.
+    const changed = index > 0 && plan.changed !== NOTHING ? await changedFiles(repo.path) : plan.changed;
     revisions.push({ repo: repo.id, path: repo.path, head: before.head, uncommitted: before.files.size });
     say(`${repo.id} @ ${before.head.slice(0, 12)}${before.files.size > 0 ? ` with ${plural(before.files.size, "uncommitted file")}` : ""} in ${tilde(repo.path)}`);
     if (checks.length === 0) {
@@ -360,9 +365,9 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       for (const line of result.digest) say(`    | ${line}`);
     }
   }
-  for (const repo of repos) {
-    const plan = plans.get(repo.id);
-    const moved = plan ? differences(plan.before, await snapshot(repo)) : [];
+  for (const repo of [...repos, ...others]) {
+    const before = plans.get(repo.id)?.before ?? beforeOthers[others.indexOf(repo)];
+    const moved = before ? differences(before, await snapshot(repo)) : [];
     if (moved.length === 0) continue;
     const state = options.expectClean ? "fail" : "warn";
     const detail = `the checks changed ${moved.slice(0, 5).join(", ")}${moved.length > 5 ? ` and ${moved.length - 5} more` : ""}`;
@@ -376,7 +381,11 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   for (const pin of drifted) say(`WARN contract ${describePin(pin)}`);
   for (const copy of unequal) say(`FAIL ${copy.name}: ${copy.copy} ${copy.detail}`);
   for (const entry of pollution) say(`FAIL agent file in ${entry.repo}: ${entry.path} (${entry.reason})`);
-  const absent = pins.filter((pin) => pin.state === "unavailable").length + parity.filter((copy) => copy.state === "unavailable").length;
+  const unchecked = [
+    ...pins.filter((pin) => pin.state === "unavailable").map(({ pin }) => `${pin.repo}:${pin.file}`),
+    ...parity.filter((copy) => copy.state === "unavailable").map((copy) => copy.copy),
+  ];
+  const absent = unchecked.length;
   if (absent > 0) say(`WARN ${plural(absent, "contract")} not checked, because the repo is not on this machine`);
   if (pack.clientClean && pollution.length === 0) {
     const missing = pack.repos.filter((repo) => !repo.exists).length;
@@ -395,6 +404,6 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   return {
     code: verdict === "PASS" ? 0 : 1,
     text: lines.join("\n"),
-    data: { verdict, fast, revisions, checks: results, contracts: drifted, parity: unequal, pollution },
+    data: { verdict, fast, revisions, checks: results, contracts: drifted, unchecked, parity: unequal, pollution },
   };
 };

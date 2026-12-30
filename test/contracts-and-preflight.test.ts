@@ -104,6 +104,14 @@ Closing words.
   assert.ok((await diagnose(pack)).some((finding) => /tag nobody/.test(finding.text)));
 });
 
+test("headings inside a section divide it, and a section is known by whole words", async () => {
+  write(packDir(), {
+    "rules.md": "## BLOCK\n\n### Auth\n\n- **[global] One:** x\n\n## Notes on blockchain\n\n- not a rule\n\n## DEPRECATED blocks\n\n| Scope | P |\n|---|---|\n| [global] | old |\n",
+  });
+  const rules = readRules(await load(), null);
+  assert.deepEqual([rules.block.length, rules.deprecated.length], [1, 1]);
+});
+
 test("a brief names whole repo ids only, and the template is not a brief", async () => {
   const pack = await load();
   assert.deepEqual(readBrief(pack, "ab-1")!.repos, ["api-admin"]);
@@ -224,6 +232,13 @@ test("agent files are found uncommitted, committed on the branch, and as hooks",
   assert.deepEqual(await checkPollution(await load()), []);
 });
 
+test("agent files are found on a branch without shared history", async () => {
+  sh(at("api"), "checkout", "-q", "--orphan", "other");
+  write(at("api"), { "AGENTS.md": "x" });
+  commit(at("api"), "unrelated");
+  assert.deepEqual((await checkPollution(await load())).map((entry) => entry.path), ["AGENTS.md"]);
+});
+
 test("preflight for a ticket brings its repo, rules, decisions and brief", async () => {
   const pack = await load();
   await decide(pack, { title: "Webhook secret rotation", body: "Accept both secrets for a day.", cite: ["api:src/a.py"] });
@@ -273,6 +288,7 @@ test("preflight warns about a lock only when it is in the way", async () => {
   assert.equal(await conflicts([]), 1);
   assert.equal(await conflicts(["src/a.py"]), 1);
   assert.equal(await conflicts(["schema.json"]), 0);
+  assert.equal(await conflicts([".", "schema.json"]), 1);
 });
 
 test("a repo misspelt in a brief is named", async () => {

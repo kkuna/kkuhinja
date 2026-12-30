@@ -44,7 +44,9 @@ const inspect = async (pack: Pack, repo: Repo): Promise<Violation[]> => {
     if (isForbidden(change.path)) add(change.path, "agent file");
     else if (matchesAny(globs, path.posix.basename(change.path))) add(change.path, "agent output");
   }
-  for (const file of committed?.ok ? committed.out.split("\0") : []) {
+  // Without shared history, what the default branch does not have is still the answer.
+  const added = committed && !committed.ok ? await git(repo.path, ["diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", base!, "HEAD"]) : committed;
+  for (const file of added?.ok ? added.out.split("\0") : []) {
     if (file && isForbidden(file)) add(file, "agent file committed on this branch");
   }
   const hooks = path.join(repo.commonDir!, "hooks");

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS citations (
   PRIMARY KEY (decision_id, repo, path)
 ) STRICT;`;
 
-export const memoryFile = (packId: string): string => path.join(dataDir(), `${packId}.sqlite`);
+export const memoryFile = (packId: string): string => path.join(dataDir(), "decisions", `${packId}.sqlite`);
 
 /** Runs `use` on the pack's database. Reading never creates one: `use` is skipped without it. */
 const withDatabase = <A>(pack: Pack, mode: "read" | "write", use: (db: DatabaseSync) => A): A | null => {
@@ -107,7 +107,7 @@ const whyDifferent = (repo: string, { path: file, blob }: CitationRow): Freshnes
   if (!blob || gitNow(repo, ["cat-file", "-t", blob]) !== "blob") return "changed";
   const here = gitNow(repo, ["log", "--format=%h", "-1", `--find-object=${blob}`, "HEAD", "--", file]);
   if (here !== "") return "changed";
-  const anywhere = gitNow(repo, ["log", "--format=%h", "-1", "--all", `--find-object=${blob}`, "--", file]);
+  const anywhere = gitNow(repo, ["log", "--format=%h", "-1", "--branches", "--remotes", `--find-object=${blob}`, "--", file]);
   return anywhere ? "elsewhere" : "changed";
 };
 

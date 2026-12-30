@@ -151,7 +151,7 @@ const cleanPath = (file: string): string => {
   return clean === "." ? "" : clean;
 };
 /** Any path that is the root makes the claim one on everything. */
-const prefixes = (files: string[]): string[] => (files.includes("") ? [] : [...new Set(files)].sort());
+export const claimPaths = (files: string[]): string[] => (files.includes("") ? [] : [...new Set(files)].sort());
 
 /** Claims made with a v1 pack's own `bin/lock`, read from its locks folder. */
 const foreignLocks = (pack: Pack): Lock[] => {
@@ -173,7 +173,7 @@ const foreignLocks = (pack: Pack): Lock[] => {
           id: 0,
           repo: repo.id,
           checkout: repo.configuredPath,
-          paths: Array.isArray(raw.paths) ? prefixes(raw.paths.map((file) => cleanPath(String(file)))) : [],
+          paths: Array.isArray(raw.paths) ? claimPaths(raw.paths.map((file) => cleanPath(String(file)))) : [],
           owner: String(raw.holder ?? name),
           task: raw.ticket ? String(raw.ticket) : null,
           pid: null,
@@ -235,7 +235,7 @@ export const acquire = (pack: Pack, input: AcquireInput): Result => {
   if (!repo.exists) throw new Refusal(`${id} is not on this machine`, "clone it, then kk setup");
   const ttl = input.ttlMinutes ?? DEFAULT_TTL_MINUTES;
   if (!(ttl > 0 && ttl <= 24 * 60)) throw new Refusal("--ttl is in minutes, up to a day", "kk lock acquire --ttl 30");
-  const paths = prefixes(
+  const paths = claimPaths(
     (input.paths ?? []).map((file) => parseFileRef(pack, file.startsWith(`${id}:`) ? file : `${id}:${file}`).file),
   );
   const owner = currentOwner(input.owner);
@@ -268,9 +268,14 @@ export const release = (pack: Pack, input: { repo?: string | undefined; paths?: 
   /** Whether the paths asked for hold everything the claim does. */
   const covers = (lock: Lock): boolean =>
     named.length === 0 ||
-    named.some(({ repo, file }) => repo.id === lock.repo && file === "") ||
+    named.some(({ repo, file }) => repo.path === lock.checkout && file === "") ||
     (lock.paths.length > 0 &&
-      lock.paths.every((held) => named.some(({ repo, file }) => repo.id === lock.repo && (held === file || held.startsWith(`${file}/`)))));
+      lock.paths.every((held) =>
+        named.some(({ repo, file }) => {
+          const [own, asked] = foldsCase(repo) ? [held.toLowerCase(), file.toLowerCase()] : [held, file];
+          return repo.path === lock.checkout && (own === asked || own.startsWith(`${asked}/`));
+        }),
+      ));
   const owner = currentOwner(input.owner);
   const { released, others } = transact((db) => {
     const locks = locksOf(db, pack)

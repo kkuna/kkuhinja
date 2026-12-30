@@ -128,15 +128,17 @@ export const registerPack = async (pack: Pack, listing: string[]): Promise<Regis
         `give this one another "id" in its workspace.json, or run kk unregister ${pack.id}`,
       );
     }
-    for (const [id, other] of Object.entries(registry.packs)) {
-      if (other.root === pack.root && id !== pack.id) delete registry.packs[id];
-    }
     const own = [entry.commonDir, ...pack.repos.map((repo) => repo.commonDir)].filter((dir) => dir !== null);
-    entry.clones = [...new Set([...(sameRepo || taken?.root === pack.root ? (taken.clones ?? []) : []), ...own])];
+    // An approval was of the commands as they were. Once those change, every clone needs a new one.
+    const before = Object.values(registry.packs).find((other) => other === taken || other.root === pack.root);
+    entry.clones = [...new Set([...(before?.commands === entry.commands ? (before.clones ?? []) : []), ...own])];
     for (const repo of pack.repos) {
       // The clone the pack points at stays the one it is found by.
       const known = taken?.repos[repo.id];
       if (repo.otherClone && known) entry.repos[repo.id] = known;
+    }
+    for (const [id, other] of Object.entries(registry.packs)) {
+      if (other.root === pack.root && id !== pack.id) delete registry.packs[id];
     }
     registry.packs[pack.id] = entry;
   });
