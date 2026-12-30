@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { beforeEach, test } from "node:test";
+import { changedFiles, changes, defaultRef, normalizeRemote } from "../src/git.ts";
+import { findPackRoot, loadPack, openPack, parseFileRef } from "../src/pack.ts";
+import { register } from "../src/init-setup.ts";
+import { globMatch, Refusal, stripAnsi } from "../src/util.ts";
+import { kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
+
+const box = sandbox();
+let n = 0;
+let dir = "";
+beforeEach(() => {
+  dir = path.join(box, `case-${n++}`);
+  fs.mkdirSync(dir);
+  fs.rmSync(process.env.KK_CONFIG_DIR!, { recursive: true, force: true });
+});
+
+/** A sidecar pack with string-only commands, next to two repos. */
+const sidecar = (): string => {
+  makeRepo(path.join(dir, "code/api"));
+  makeRepo(path.join(dir, "code/web"));
+  const pack = path.join(dir, "factory");
+  write(pack, {
+    "workspace.json": {
+      schema_version: 1,
+      factory_name: "shop-factory",
+      repos: { api: { path: "../code/api" }, web: { path: "../code/web", verify: { test: "true" } } },
+    },
+  });
+  return pack;
+};
+
+test("a v1 sidecar pack loads without being registered", async () => {
+  const pack = await loadPack(sidecar(), dir);
+  assert.equal(pack.id, "shop-factory");
+  assert.equal(pack.mode, "sidecar");
+  assert.equal(pack.clientClean, true);
+  assert.equal(pack.registered, false);
+  assert.deepEqual(pack.repos.map((repo) => [repo.id, repo.exists]), [["api", true], ["web", true]]);
+});
+
+test("a registered pack is found from its repos and from their worktrees", async () => {
+  const root = sidecar();
+  await register(root);
+  const api = path.join(dir, "code/api");
+  const tree = path.join(dir, "trees/feature");
+  sh(api, "worktree", "add", "-q", "-b", "feature", tree);
+  fs.mkdirSync(path.join(tree, "deep/er"), { recursive: true });
+
+  assert.equal((await openPack({ cwd: api })).currentRepo, "api");
+  const fromTree = await openPack({ cwd: path.join(tree, "deep/er") });
+  assert.equal(fromTree.id, "shop-factory");
+  assert.equal(fromTree.currentRepo, "api");
+  assert.equal(fromTree.repos[0]!.path, tree, "commands must run in the caller's worktree");
+  assert.equal(fromTree.repos[0]!.configuredPath, api);
+});
+
+test("an in-repo pack resolves to the checkout it is read from", async () => {
+  const repo = makeRepo(path.join(dir, "solo"), {
+    ".kkuhinja/workspace.json": { repos: { solo: { path: ".." } } },
+    "src/a.ts": "",
+  });
+  await register(repo);
+  const tree = path.join(dir, "solo-tree");
+  sh(repo, "worktree", "add", "-q", "-b", "feature", tree);
+  const pack = await openPack({ cwd: path.join(tree, "src") });
+  assert.equal(pack.mode, "in-repo");
+  assert.equal(pack.clientClean, false);
+  assert.equal(pack.root, path.join(tree, ".kkuhinja"));
+  assert.equal(pack.repos[0]!.path, tree);
+  assert.equal(pack.registered, true, "a worktree of a registered pack is the same pack");
+});
+
+test("someone else's workspace.json is not a pack", async () => {
+  const root = sidecar();
+  await register(root);
+  write(path.join(dir, "code/api"), { "workspace.json": { projects: {} } });
+  assert.equal(await findPackRoot({ cwd: path.join(dir, "code/api") }), root);
+});
+
+test("the folder around one pack finds it; around two it asks which", async () => {
+  await register(sidecar());
+  assert.equal(await findPackRoot({ cwd: dir }), path.join(dir, "factory"));
+  write(path.join(dir, "other"), { "workspace.json": { repos: {} } });
+  await register(path.join(dir, "other"));
+  await assert.rejects(findPackRoot({ cwd: dir }), /contains 2 packs/);
+});
+
+test("T3CODE_PROJECT_ROOT helps outside a repo but never overrides an unrelated repo", async () => {
+  const root = sidecar();
+  await register(root);
+  const elsewhere = path.join(box, `elsewhere-${n}`);
+  fs.mkdirSync(elsewhere);
+  const stranger = makeRepo(path.join(box, `stranger-${n}`));
+  process.env.T3CODE_PROJECT_ROOT = dir;
+  try {
+    assert.equal(await findPackRoot({ cwd: elsewhere }), root);
+    await assert.rejects(findPackRoot({ cwd: stranger }), Refusal);
+  } finally {
+    delete process.env.T3CODE_PROJECT_ROOT;
+  }
+});
+
+test("inside a T3 task folder, sibling repos resolve to their task worktrees", async () => {
+  const root = sidecar();
+  await register(root);
+  const task = path.join(dir, "task");
+  sh(path.join(dir, "code/api"), "worktree", "add", "-q", "-b", "t1", path.join(task, "api"));
+  sh(path.join(dir, "code/web"), "worktree", "add", "-q", "-b", "t1", path.join(task, "web"));
+  process.env.T3CODE_WORKTREE_PATH = task;
+  try {
+    const pack = await openPack({ cwd: path.join(task, "api") });
+    assert.deepEqual(pack.repos.map((repo) => repo.path), [path.join(task, "api"), path.join(task, "web")]);
+  } finally {
+    delete process.env.T3CODE_WORKTREE_PATH;
+  }
+});
+
+test("local files and machine overrides merge over workspace.json", async () => {
+  const root = sidecar();
+  makeRepo(path.join(dir, "moved/api"));
+  write(root, { "workspace.local.json": { repos: { api: { path: "../moved/api" } } } });
+  write(process.env.KK_CONFIG_DIR!, {
+    "overrides/shop-factory.json": { repos: { web: { verify: { lint: "true" } } } },
+  });
+  const pack = await loadPack(root, dir);
+  assert.equal(pack.repos[0]!.path, path.join(dir, "moved/api"));
+  assert.deepEqual(pack.repos[1]!.config.verify, { test: "true", lint: "true" });
+});
+
+test("file references cannot leave their repo", async () => {
+  const pack = await loadPack(sidecar(), dir);
+  assert.equal(parseFileRef(pack, "api:README.md").file, "README.md");
+  assert.throws(() => parseFileRef(pack, "api:../web/README.md"), Refusal);
+  assert.throws(() => parseFileRef(pack, "README.md"), /which repo/);
+});
+
+test("the default branch is read from the remote", async () => {
+  const repo = makeRepo(path.join(dir, "r"), undefined, { remote: true, branch: "trunk-2" });
+  assert.equal(await defaultRef(repo), "origin/trunk-2");
+  assert.equal(await defaultRef(makeRepo(path.join(dir, "no-remote"))), null);
+});
+
+test("changes keep unusual file names and report the new name of a rename", async () => {
+  const repo = makeRepo(path.join(dir, "r"), { "old name.txt": "same content\n" });
+  sh(repo, "mv", "old name.txt", "né w.txt");
+  write(repo, { "sub/ünt racked.md": "" });
+  const paths = (await changes(repo)).map((change) => change.path.normalize("NFC"));
+  assert.deepEqual(paths.sort(), ["né w.txt", "sub/ünt racked.md"]);
+  assert.equal((await changedFiles(repo)).files.length, 2);
+});
+
+test("remote URLs normalise to host/org/repo", () => {
+  for (const url of [
+    "git@github.com:Org/Repo.git",
+    "https://github.com/org/repo",
+    "ssh://git@github.com:22/org/repo.git",
+    "git@github.com-work:org/repo.git",
+    "org/repo",
+  ]) {
+    assert.equal(normalizeRemote(url), "github.com/org/repo", url);
+  }
+  assert.equal(normalizeRemote("/some/local/path"), null);
+});
+
+test("globs", () => {
+  assert.ok(globMatch("*.py", "src/a.py"));
+  assert.ok(globMatch("src/**/*.ts", "src/a.ts"));
+  assert.ok(globMatch("src/**", "src/a/b.ts"));
+  assert.ok(!globMatch("src/*.ts", "src/a/b.ts"));
+  assert.ok(!globMatch("a.b", "axb"));
+});
+
+test("ansi and redrawn lines are stripped", () => {
+  assert.equal(stripAnsi("\u001b[31mred\u001b[0m\r\n10%\r100%\ndone"), "red\n100%\ndone");
+});
+
+test("the CLI registers, lists, and refuses with exit code 2", () => {
+  const root = sidecar();
+  assert.equal(kk(dir, ["register", root]).code, 0);
+  assert.match(kk(dir, ["list"]).out, /shop-factory +sidecar +2 repos +ok/);
+  assert.equal(JSON.parse(kk(dir, ["list", "--json"]).out)[0].id, "shop-factory");
+  const unknown = kk(dir, ["nope"]);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.err, /^refused: .+\nnext: .+\n$/);
+  assert.equal(kk(dir, ["list", "--wat"]).code, 2);
+});

@@ -1,0 +1,26 @@
+{
+  "name": "kkuhinja",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lightweight project packs, preflight, memory, locks and verification for coding agents",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "bin": {
+    "kk": "bin/kk",
+    "kkuhinja": "bin/kk"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test 'test/*.test.ts'",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}

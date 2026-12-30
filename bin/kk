@@ -1,0 +1,8 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+const major = Number(process.versions.node.split(".")[0]);
+if (major < 24) {
+  process.stderr.write(`refused: kk needs Node 24 or newer, found ${process.versions.node}\nnext: switch Node version and run it again\n`);
+  process.exit(2);
+}
+const { main } = await import("../src/cli.ts");
+process.exitCode = await main(process.argv.slice(2));
