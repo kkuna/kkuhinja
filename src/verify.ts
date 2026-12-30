@@ -27,7 +27,9 @@ export interface Check extends CheckConfig {
  * are for a full verification, and `*_changed` and `contract_test` stand in for them with --fast.
  */
 export const checksOf = (repo: Repo): Check[] => {
-  const { env: _env, ...entries } = repo.config.verify ?? {};
+  const { env: _env, ...all } = repo.config.verify ?? {};
+  // `null` is how a local file takes a shared check out.
+  const entries = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null));
   const names = Object.keys(entries);
   const full = names.some((name) => name === "test" || name === "test_all");
   const quick = names.some((name) => name === "test_changed" || name === "contract_test");

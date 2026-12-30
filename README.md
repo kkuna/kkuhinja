@@ -96,6 +96,8 @@ Three files are merged, later ones winning:
 2. `workspace.local.json` beside it, ignored by git. `kk setup` writes it when your clones are somewhere else
 3. `~/.config/kkuhinja/overrides/<pack-id>.json`, for settings you don't want in the pack at all
 
+In a later file, `null` removes a check.
+
 **Commands need approval.** `kk register` lists a pack's check commands and approves exactly those. If one changes, `kk verify` refuses until you register again.
 
 ## Accounts

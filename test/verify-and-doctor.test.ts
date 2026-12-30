@@ -72,6 +72,7 @@ test("fast and full pick their checks, by name and by mode", async () => {
   const names = { test: "true", contract_test: "true", build: "true", typecheck: "true", slow: { run: "true", mode: "full" } };
   assert.deepEqual((await run(names, { fast: true })).states, { test: "skip", contract_test: "pass", build: "skip", typecheck: "pass", slow: "skip" });
   assert.deepEqual((await run(names)).states, { test: "pass", contract_test: "skip", build: "pass", typecheck: "pass", slow: "pass" });
+  assert.deepEqual((await run({ ...names, build: null })).states.build, undefined);
   // Without a quicker stand-in, the suite is what --fast has.
   assert.deepEqual((await run({ test: "true" }, { fast: true })).states, { test: "pass" });
 });
