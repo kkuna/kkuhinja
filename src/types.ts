@@ -103,6 +103,8 @@ export interface Repo {
   commonDir: string | null;
   /** Known by its remote alone: the caller's own clone, not the one the pack points at. */
   otherClone: boolean;
+  /** `kk register` has seen this very clone. */
+  approved: boolean;
   config: RepoConfig;
 }
 

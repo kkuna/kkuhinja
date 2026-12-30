@@ -92,6 +92,10 @@ export const loadPack = async (
     if (!isRecord(repo) || typeof repo.path !== "string") {
       throw new Refusal(`repo ${repoId} in ${tilde(root)}/workspace.json has no "path"`, "add one");
     }
+    // Ids end up in commands, file references and file names.
+    if (!/^[A-Za-z0-9][\w.-]*$/.test(repoId)) {
+      throw new Refusal(`${JSON.stringify(repoId)} in ${tilde(root)}/workspace.json cannot be a repo id`, "use letters, digits, dots, dashes and underscores");
+    }
     const target = expandHome(repo.path);
     const candidates = [root, ...(home ? [home] : [])].map((from) => path.resolve(from, target));
     const configuredPath = realpath(candidates.find((dir) => fs.existsSync(dir)) ?? candidates[0]!);
@@ -117,6 +121,7 @@ export const loadPack = async (
       exists: checkout !== null,
       commonDir: checkout?.commonDir ?? null,
       otherClone: false,
+      approved: false,
       config: repo,
     };
   };
@@ -134,9 +139,10 @@ export const loadPack = async (
     if (clones.length === 1) Object.assign(clones[0]!, { path: here.toplevel, commonDir: here.commonDir, exists: true, otherClone: true });
   }
   // A remote finds the pack, but anyone can write one into a folder: approval is per clone.
+  const seen = (dir: string | null): boolean => dir === null || (registered?.entry.clones ?? []).includes(dir);
+  for (const repo of repos) repo.approved = repo.commonDir !== null && seen(repo.commonDir);
+  const currentRepo = repos.find((repo) => repo.commonDir && repo.commonDir === here?.commonDir) ?? null;
   const packClone = (await checkoutAt(root))?.commonDir ?? null;
-  const needed = [packClone, ...repos.filter((repo) => repo.otherClone).map((repo) => repo.commonDir)];
-  const approvedHere = needed.every((dir) => dir === null || registered?.entry.clones?.includes(dir));
   return {
     id,
     root,
@@ -145,11 +151,11 @@ export const loadPack = async (
     clientClean: config.client_clean ?? (mode === "sidecar" || config.pollution_policy !== undefined),
     registered: registered !== null,
     commands,
-    trusted: registered?.entry.commands === commands && approvedHere,
+    trusted: registered?.entry.commands === commands && seen(packClone) && currentRepo?.approved !== false,
     approved: registered?.entry.listing ?? [],
     config,
     repos,
-    currentRepo: repos.find((repo) => repo.commonDir && repo.commonDir === here?.commonDir)?.id ?? null,
+    currentRepo: currentRepo?.id ?? null,
   };
 };
 

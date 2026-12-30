@@ -99,7 +99,7 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
         };
         if (!repo.exists) return { ...base, status: null, error: "no git repo there; kk setup looks for clones" };
         try {
-          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, (options.fetch ?? false) && pack.trusted), error: null };
+          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, (options.fetch ?? false) && pack.trusted && repo.approved), error: null };
         } catch (error) {
           return { ...base, status: null, error: (error as Error).message };
         }

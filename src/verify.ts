@@ -73,7 +73,7 @@ export const commandLines = (pack: Pack): string[] =>
     const checks = checksOf(repo);
     if (checks.length === 0) return [];
     const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {});
-    const where = tilde(path.join(repo.configuredPath, repo.config.subdir ?? ""));
+    const where = tilde(path.join(repo.otherClone ? repo.path : repo.configuredPath, repo.config.subdir ?? ""));
     const settings = env.map(([name, value]) => ` ${shellQuote(name)}=${shellQuote(String(value))}`).join("");
     return [
       visible(`  ${repo.id} in ${where}${settings ? ` with${settings}` : ""}`),
@@ -310,9 +310,12 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       throw new Refusal("no repo of the pack has a change, so there is nothing to verify", "name a repo or ticket to run its checks anyway");
     }
   }
-  if (repos.length > 0 && !pack.trusted) {
+  const stranger = repos.find((repo) => repo.exists && !repo.approved);
+  if (repos.length > 0 && (!pack.trusted || stranger)) {
     throw new Refusal(
-      pack.registered
+      pack.registered && stranger
+        ? `the commands of ${pack.id} were not approved for the clone of ${stranger.id} at ${tilde(stranger.path)}. They are, with what is new marked +:\n${changedLines(pack)}`
+        : pack.registered
         ? `the verify commands of ${pack.id} changed since it was registered. What is new has a +:\n${changedLines(pack)}`
         : `${pack.id} is not registered, so nobody approved its verify commands:\n${commandLines(pack).join("\n")}`,
       `show them to the user, and once they agree, kk register ${tilde(pack.root)}`,

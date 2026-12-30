@@ -8,6 +8,7 @@ import { findPackRoot, loadPack, openPack, parseFileRef } from "../src/pack.ts";
 import { register } from "../src/init-setup.ts";
 import { decide, recentDecisions } from "../src/memory.ts";
 import { readRegistry } from "../src/registry.ts";
+import { verify } from "../src/verify.ts";
 import { globMatch, Refusal, stripAnsi, visible } from "../src/util.ts";
 import { kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
@@ -104,6 +105,7 @@ test("a moved or second clone is the same repo, and is the one worked on", async
   sh(second, "remote", "set-url", "origin", url);
   const there = await openPack({ cwd: second });
   assert.deepEqual([there.id, there.currentRepo, there.repos[0]!.path, there.trusted], ["shop-factory", "api", second, false]);
+  await assert.rejects(verify(there, { target: "api" }), (error: Error) => /not approved for the clone of api at/.test(error.message));
   await register(root, second);
   assert.equal((await openPack({ cwd: second })).trusted, true);
   assert.equal((await openPack({ cwd: api })).repos[0]!.path, api, "the first clone is still known");
@@ -231,6 +233,20 @@ test("local files and machine overrides merge over workspace.json", async () => 
   const pack = await loadPack(root, dir);
   assert.equal(pack.repos[0]!.path, path.join(dir, "moved/api"));
   assert.deepEqual(pack.repos[1]!.config.verify, { test: "true", lint: "true" });
+});
+
+test("a repo id cannot smuggle in a command", async () => {
+  write(path.join(dir, "bad"), { "workspace.json": { id: "bad", repos: { "a; rm -rf x": { path: "." } } } });
+  await assert.rejects(loadPack(path.join(dir, "bad"), dir), /cannot be a repo id/);
+});
+
+test("a configured folder that became another clone has to be approved", async () => {
+  const root = sidecar();
+  await register(root);
+  fs.rmSync(path.join(dir, "code/web"), { recursive: true });
+  makeRepo(path.join(dir, "elsewhere"));
+  fs.symlinkSync(path.join(dir, "elsewhere"), path.join(dir, "code/web"));
+  await assert.rejects(verify(await loadPack(root, dir), { target: "web" }), /not approved for the clone of web/);
 });
 
 test("file references cannot leave their repo", async () => {
