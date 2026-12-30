@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { checkoutAt, git, normalizeRemote, originOf } from "./git.ts";
 import { findPackRoot, IN_REPO_DIR, loadPack } from "./pack.ts";
 import { readRegistry, registerPack, unregisterPack } from "./registry.ts";
-import { checksOf } from "./verify.ts";
+import { commandLines } from "./verify.ts";
 import type { Pack, PackMode, RepoConfig, Result, WorkspaceConfig } from "./types.ts";
 import {
   deepMerge,
@@ -21,15 +21,6 @@ import {
   writeFileAtomic,
   writeJson,
 } from "./util.ts";
-
-/** Every command `verify` could run for the pack as it is now, local files included. */
-const commandLines = (pack: Pack): string[] =>
-  pack.repos.flatMap((repo) => {
-    const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {}).map(([name, value]) => `${name}=${value}`);
-    return checksOf(repo).map((check) =>
-      `  ${repo.id}${repo.config.subdir ? `/${repo.config.subdir}` : ""} ${check.name}: ${[...env, check.run].join(" ")}`,
-    );
-  });
 
 export const register = async (target: string, cwd = process.cwd()): Promise<Result> => {
   const pack = await loadPack(await findPackRoot({ pack: path.resolve(cwd, target), cwd }), cwd);

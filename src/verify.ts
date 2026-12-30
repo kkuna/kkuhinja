@@ -5,7 +5,7 @@ import { changedFiles, changes, cleanEnv, git, repoStatus, sha256File } from "./
 import { checkPollution } from "./pollution.ts";
 import { readTarget } from "./preflight.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
-import { isRecord, matchesAny, plural, readText, Refusal, resolveInside, shellQuote, stripAnsi, tilde } from "./util.ts";
+import { isRecord, matchesAny, plural, readText, Refusal, resolveInside, shellQuote, stripAnsi, tilde, visible } from "./util.ts";
 
 const DIGEST_LINES = 30;
 const DEFAULT_TIMEOUT_S = 900;
@@ -44,6 +44,14 @@ export const checksOf = (repo: Repo): Check[] => {
     return check;
   });
 };
+
+/** Every command `verify` could run for the pack as it is now, local files included. */
+export const commandLines = (pack: Pack): string[] =>
+  pack.repos.flatMap((repo) => {
+    const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {}).map(([name, value]) => `${name}=${value}`);
+    const place = `${repo.id}${repo.config.subdir ? `/${repo.config.subdir}` : ""}`;
+    return checksOf(repo).map((check) => `  ${visible(`${place} ${check.name}: ${[...env, check.run].join(" ")}`)}`);
+  });
 
 export interface CheckResult {
   repo: string;
@@ -229,9 +237,9 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   if (repos.length > 0 && !pack.trusted) {
     throw new Refusal(
       pack.registered
-        ? `the verify commands of ${pack.id} changed since it was registered`
-        : `${pack.id} is not registered, so its verify commands have not been approved`,
-      `check with the user, then kk register ${tilde(pack.root)}, which lists the commands it approves`,
+        ? `the verify commands of ${pack.id} changed since it was registered. They are now:\n${commandLines(pack).join("\n")}`
+        : `${pack.id} is not registered, so nobody approved its verify commands:\n${commandLines(pack).join("\n")}`,
+      `show them to the user, and once they agree, kk register ${tilde(pack.root)}`,
     );
   }
 

@@ -2,7 +2,7 @@
 // written to the pack's reviews folder and nowhere else: not to the repo, not to the pull request.
 //
 //   t3 workflow start kk-review --key <change> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","change":"pull request 41"}'
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { kk, packArgs } from "./kk-lib/kk.ts";
 
@@ -99,6 +99,10 @@ workflow(
         try: async () => {
           const folderOfReviews = path.join(start.root, "reviews");
           await mkdir(folderOfReviews, { recursive: true });
+          // A pack is someone's repo: a link in place of the folder would lead elsewhere.
+          if ((await realpath(folderOfReviews)) !== path.join(await realpath(start.root), "reviews")) {
+            throw new Error("the pack's reviews folder is a link");
+          }
           // The run's id keeps a second review of the same change from replacing the first.
           const target = path.join(folderOfReviews, `${fileName(repo, change, task, run.id.slice(-8))}.md`);
           await writeFile(target, render(payload, review.value));
