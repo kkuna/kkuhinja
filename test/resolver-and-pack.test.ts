@@ -5,7 +5,7 @@ import { beforeEach, test } from "node:test";
 import { changedFiles, changes, defaultRef, normalizeRemote } from "../src/git.ts";
 import { findPackRoot, loadPack, openPack, parseFileRef } from "../src/pack.ts";
 import { register } from "../src/init-setup.ts";
-import { globMatch, Refusal, stripAnsi } from "../src/util.ts";
+import { globMatch, Refusal, stripAnsi, visible } from "../src/util.ts";
 import { kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
@@ -194,6 +194,10 @@ test("globs", () => {
   assert.ok(globMatch("src/**", "src/a/b.ts"));
   assert.ok(!globMatch("src/*.ts", "src/a/b.ts"));
   assert.ok(!globMatch("a.b", "axb"));
+});
+
+test("characters nobody can see are spelled out", () => {
+  assert.equal(visible("a\u001b\u200b\u{e0041}é✓ b"), "a\\u001b\\u200b\\ue0041é✓ b");
 });
 
 test("ansi and redrawn lines are stripped", () => {

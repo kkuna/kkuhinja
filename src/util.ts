@@ -149,8 +149,10 @@ export const stripAnsi = (text: string): string =>
 
 /** Shows control characters instead of obeying them, so a command cannot hide part of itself. */
 export const visible = (text: string): string =>
-  // eslint-disable-next-line no-control-regex
-  text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  text.replace(
+    /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (char) => `\\u${char.codePointAt(0)!.toString(16).padStart(4, "0")}`,
+  );
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
