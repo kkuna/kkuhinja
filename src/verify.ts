@@ -48,9 +48,15 @@ export const checksOf = (repo: Repo): Check[] => {
 /** Every command `verify` could run for the pack as it is now, local files included. */
 export const commandLines = (pack: Pack): string[] =>
   pack.repos.flatMap((repo) => {
-    const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {}).map(([name, value]) => `${name}=${value}`);
-    const place = `${repo.id}${repo.config.subdir ? `/${repo.config.subdir}` : ""}`;
-    return checksOf(repo).map((check) => `  ${visible(`${place} ${check.name}: ${[...env, check.run].join(" ")}`)}`);
+    const checks = checksOf(repo);
+    if (checks.length === 0) return [];
+    const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {});
+    const where = tilde(path.join(repo.configuredPath, repo.config.subdir ?? ""));
+    const settings = env.map(([name, value]) => ` ${shellQuote(name)}=${shellQuote(String(value))}`).join("");
+    return [
+      visible(`  ${repo.id} in ${where}${settings ? ` with${settings}` : ""}`),
+      ...checks.map((check) => visible(`    ${check.name}: ${check.run}${check.warn_only ? "  (warns only)" : ""}`)),
+    ];
   });
 
 export interface CheckResult {
