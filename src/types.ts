@@ -111,7 +111,7 @@ export interface Pack {
   schemaVersion: number;
   clientClean: boolean;
   registered: boolean;
-  /** Digest of the commands in workspace.json. */
+  /** Digest of the commands `verify` would run. */
   commands: string;
   /** Registered, and its commands are still the ones that were there at the time. */
   trusted: boolean;

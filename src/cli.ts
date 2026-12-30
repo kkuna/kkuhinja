@@ -35,6 +35,33 @@ const strings = { type: "string", multiple: true } as const;
 const boolean = { type: "boolean" } as const;
 
 const commands: Record<string, Command> = {
+  init: {
+    usage: "init [--in-repo | --sidecar [--repo <folder>...]] [--name <id>]",
+    about: "Create a pack: in this repo's .kkuhinja folder, or in this folder for repos elsewhere.",
+    options: { "in-repo": boolean, sidecar: boolean, name: string, repo: strings },
+    run: async (_args, values) => {
+      if (flag(values, "in-repo") && flag(values, "sidecar")) {
+        throw new Refusal("a pack is either in a repo or beside it", "pass one of --in-repo and --sidecar");
+      }
+      return (await import("./init-setup.ts")).init({
+        mode: flag(values, "in-repo") ? "in-repo" : flag(values, "sidecar") ? "sidecar" : undefined,
+        name: text(values, "name"),
+        repos: texts(values, "repo"),
+      });
+    },
+  },
+  setup: {
+    usage: "setup [--search-dir <folder>...] [--wire-t3 [--apply]] [--dry-run]",
+    about: "Find the pack's repos on this machine by their remote, and offer to add it to T3 Code.",
+    options: { "search-dir": strings, "wire-t3": boolean, apply: boolean, "dry-run": boolean },
+    run: async (_args, values) =>
+      (await import("./init-setup.ts")).setup(await open(values), {
+        searchDirs: texts(values, "search-dir"),
+        wireT3: flag(values, "wire-t3"),
+        apply: flag(values, "apply"),
+        dryRun: flag(values, "dry-run"),
+      }),
+  },
   register: {
     usage: "register <pack-folder>",
     about: "Add an existing pack to this machine's registry. Does not edit the pack.",
@@ -148,6 +175,38 @@ const commands: Record<string, Command> = {
       throw new Refusal(`lock cannot ${action ?? "do nothing"}`, "kk lock <acquire|release|status|gc>");
     },
   },
+  verify: {
+    usage: "verify [ticket-or-repo] [--repo <id>...] [--fast] [--cleanliness-only] [--expect-clean]",
+    about: "Run the repo's own checks, then contract, copy and agent-file checks.",
+    options: { repo: strings, fast: boolean, "cleanliness-only": boolean, "expect-clean": boolean },
+    args: 1,
+    run: async ([target], values) => {
+      const result = await (await import("./verify.ts")).verify(await open(values), {
+        target,
+        repos: texts(values, "repo"),
+        fast: flag(values, "fast"),
+        cleanlinessOnly: flag(values, "cleanliness-only"),
+        expectClean: flag(values, "expect-clean"),
+        // Checks take minutes, so a person sees each line as it comes.
+        onLine: flag(values, "json") ? undefined : (line) => process.stdout.write(`${line}\n`),
+      });
+      return { ...result, text: "" };
+    },
+  },
+  doctor: {
+    usage: "doctor [--agentlog]",
+    about: "Git and gh accounts per repo, machine paths and dead links in the pack, logins.",
+    options: { agentlog: boolean },
+    run: async (_args, values) =>
+      (await import("./doctor.ts")).doctor(await open(values), { agentlog: flag(values, "agentlog") }),
+  },
+  status: {
+    usage: "status [--html <file>]",
+    about: "Where every repo, contract, lock and decision stands, as text or a page.",
+    options: { html: string },
+    run: async (_args, values) =>
+      (await import("./status-html.ts")).statusCommand(await open(values), text(values, "html")),
+  },
 };
 
 /** Lets `--paths a b` mean `--paths a --paths b`, which is how people and agents write it. */
@@ -169,17 +228,15 @@ const spreadLists = (args: string[]): string[] => {
   return out;
 };
 
-const help = (): string => {
-  const width = Math.max(...Object.values(commands).map((command) => command.usage.length));
-  return [
+const help = (): string =>
+  [
     "kk: project packs, preflight, memory, locks and verification for coding agents",
     "",
-    ...Object.values(commands).map((c) => `  kk ${c.usage.padEnd(width)}  ${c.about}`),
+    ...Object.values(commands).flatMap((command) => [`  kk ${command.usage}`, `      ${command.about}`]),
     "",
     "Every command takes --json and, where a pack is involved, --pack <id-or-folder>.",
     "Exit codes: 0 done, 1 a check or the command failed, 2 refused (do what `next:` says).",
   ].join("\n");
-};
 
 export const main = async (argv: string[]): Promise<number> => {
   const [name, ...rest] = argv;
@@ -213,7 +270,8 @@ export const main = async (argv: string[]): Promise<number> => {
       );
     }
     const result = await command.run(parsed.positionals, parsed.values);
-    if (result) process.stdout.write(json ? `${JSON.stringify(result.data, null, 2)}\n` : `${result.text}\n`);
+    if (result && json) process.stdout.write(`${JSON.stringify(result.data, null, 2)}\n`);
+    else if (result?.text) process.stdout.write(`${result.text}\n`);
     return result?.code ?? 0;
   } catch (error) {
     if (error instanceof Refusal) {

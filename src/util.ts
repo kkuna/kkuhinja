@@ -68,6 +68,9 @@ export const readText = (file: string): string | null => {
   }
 };
 
+/** Reads a file named by a pack, which may not lead out of it. Null when there is none. */
+export const readInside = (root: string, rel: string): string | null => readText(resolveInside(root, rel));
+
 export const readJson = <T>(file: string): T | null => {
   const text = readText(file);
   if (text === null) return null;

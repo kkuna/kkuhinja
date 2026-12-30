@@ -7,7 +7,7 @@ import { recallDecisions, recentDecisions, renderDecisions, type Decision } from
 import { parseFileRef, repoOf } from "./pack.ts";
 import { checkPollution, type Violation } from "./pollution.ts";
 import type { Pack, Repo, Result } from "./types.ts";
-import { plural, readText, Refusal, tilde, truncate } from "./util.ts";
+import { plural, readInside, Refusal, tilde, truncate } from "./util.ts";
 
 export interface Target {
   /** The ticket or brief asked for, whether or not a brief exists. */
@@ -89,7 +89,7 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
         };
         if (!repo.exists) return { ...base, status: null, error: "no git repo there; kk setup looks for clones" };
         try {
-          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, options.fetch ?? false), error: null };
+          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, (options.fetch ?? false) && pack.registered), error: null };
         } catch (error) {
           return { ...base, status: null, error: (error as Error).message };
         }
@@ -184,7 +184,7 @@ const render = (pack: Pack, data: PreflightData, repos: Repo[], compact: boolean
 
   const notes = [...new Set(repos.flatMap((repo) => repo.config.memory ?? []))];
   for (const file of notes) {
-    const text = compact ? null : readText(path.join(pack.root, file))?.trim();
+    const text = compact ? null : readInside(pack.root, file)?.trim();
     if (text) section(`Repo notes (${file})`, [text]);
     else section("Repo notes", [`- ${tilde(path.join(pack.root, file))}`]);
   }

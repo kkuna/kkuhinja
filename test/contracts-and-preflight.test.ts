@@ -204,6 +204,16 @@ test("preflight for a repo includes its notes, contracts and drift", async () =>
   assert.match(text, /CONTRACT drifted +api:schema\.json/);
 });
 
+test("a pack cannot point its notes or briefs outside itself", async () => {
+  write(dir, { "secret.md": "private" });
+  const config = JSON.parse(fs.readFileSync(path.join(packDir(), "workspace.json"), "utf8"));
+  config.repos.api.memory = "../secret.md";
+  write(packDir(), { "workspace.json": config });
+  await assert.rejects(preflight(await load(), { target: "api" }), /outside/);
+  fs.symlinkSync(at("secret.md"), path.join(packDir(), "plans/AB-2.md"));
+  assert.throws(() => readBrief({ root: packDir(), repos: [] } as unknown as Pack, "AB-2"), /outside/);
+});
+
 test("preflight warns about a lock only when it is in the way", async () => {
   const pack = await load();
   acquire(pack, { repo: "api", paths: ["src"], owner: "someone" });

@@ -28,7 +28,7 @@ export const registryFile = (): string => path.join(configDir(), "registry.json"
 export const readRegistry = (): Registry =>
   readJson<Registry>(registryFile()) ?? { version: 1, packs: {} };
 
-/** Digest of what a pack's workspace.json would have `verify` run. */
+/** Digest of what a pack, with its local files merged in, would have `verify` run. */
 export const commandsDigest = (config: WorkspaceConfig): string =>
   createHash("sha256")
     .update(

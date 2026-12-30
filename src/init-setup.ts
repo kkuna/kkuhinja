@@ -1,8 +1,25 @@
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { findPackRoot, loadPack } from "./pack.ts";
+import { checkoutAt, git, normalizeRemote, originOf } from "./git.ts";
+import { findPackRoot, IN_REPO_DIR, loadPack } from "./pack.ts";
 import { readRegistry, registerPack, unregisterPack } from "./registry.ts";
-import type { Result } from "./types.ts";
-import { plural, tilde } from "./util.ts";
+import type { Pack, PackMode, RepoConfig, Result, WorkspaceConfig } from "./types.ts";
+import {
+  deepMerge,
+  expandHome,
+  isInside,
+  plural,
+  readJson,
+  readText,
+  realpath,
+  Refusal,
+  shellQuote,
+  slug,
+  tilde,
+  writeFileAtomic,
+  writeJson,
+} from "./util.ts";
 
 export const register = async (target: string, cwd = process.cwd()): Promise<Result> => {
   const pack = await loadPack(await findPackRoot({ pack: path.resolve(cwd, target), cwd }), cwd);
@@ -50,4 +67,204 @@ export const list = async (): Promise<Result> => {
         .join("\n") || "no packs registered; kk init creates one, kk register adds an existing one",
     data: packs,
   };
+};
+
+const TEMPLATES = path.join(import.meta.dirname, "..", "templates");
+
+/** Copies a template folder without replacing anything that is already there. */
+const scaffold = (template: string, to: string, id: string): string[] => {
+  const from = path.join(TEMPLATES, template);
+  const written: string[] = [];
+  for (const entry of fs.readdirSync(from, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const rel = path.relative(from, path.join(entry.parentPath, entry.name));
+    // Kept without its dot in the templates, where it would take effect.
+    const target = path.join(to, rel === "gitignore" ? ".gitignore" : rel);
+    if (fs.existsSync(target)) continue;
+    const text = fs.readFileSync(path.join(from, rel), "utf8").replaceAll("{{id}}", id);
+    writeFileAtomic(target, text);
+    written.push(path.relative(to, target));
+  }
+  return written.sort();
+};
+
+/** The repo's own check commands, as far as its manifest names them. */
+const guessVerify = (repo: string): { stack?: string; verify?: Record<string, unknown> } => {
+  const has = (file: string): boolean => fs.existsSync(path.join(repo, file));
+  if (has("package.json")) {
+    const scripts = readJson<{ scripts?: Record<string, string> }>(path.join(repo, "package.json"))?.scripts ?? {};
+    const runner = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lock") || has("bun.lockb") ? "bun" : "npm";
+    const verify: Record<string, unknown> = {};
+    for (const name of ["lint", "typecheck", "test", "build"]) {
+      if (scripts[name] && !/no test specified/.test(scripts[name])) verify[name] = `${runner} run ${name}`;
+    }
+    return { stack: "node", ...(Object.keys(verify).length > 0 ? { verify } : {}) };
+  }
+  const python = readText(path.join(repo, "pyproject.toml"));
+  if (python !== null) {
+    const uv = has("uv.lock") ? "uv run " : "";
+    const verify = {
+      ...(/\bruff\b/.test(python) ? { lint: `${uv}ruff check {files}` } : {}),
+      ...(/\bpytest\b/.test(python) ? { test: `${uv}pytest` } : {}),
+    };
+    return { stack: "python", ...(Object.keys(verify).length > 0 ? { verify } : {}) };
+  }
+  return {};
+};
+
+export interface InitOptions {
+  mode?: PackMode | undefined;
+  name?: string | undefined;
+  /** Repos a sidecar pack starts with. */
+  repos?: string[] | undefined;
+  cwd?: string | undefined;
+}
+
+export const init = async (options: InitOptions = {}): Promise<Result> => {
+  const cwd = realpath(options.cwd ?? process.cwd());
+  const here = await checkoutAt(cwd);
+  const mode = options.mode ?? (here ? "in-repo" : "sidecar");
+  if (mode === "in-repo" && !here) {
+    throw new Refusal(`${tilde(cwd)} is not in a git repo`, "run it in the repo, or make a sidecar with --sidecar");
+  }
+  const top = mode === "in-repo" ? here!.toplevel : cwd;
+  const root = mode === "in-repo" ? path.join(top, IN_REPO_DIR) : top;
+  if (fs.existsSync(path.join(root, "workspace.json"))) {
+    throw new Refusal(`${tilde(root)} already has a workspace.json`, `kk register ${tilde(root)}`);
+  }
+  const id = slug(options.name ?? path.basename(top));
+  const taken = readRegistry().packs[id];
+  if (taken) throw new Refusal(`a pack named ${id} is already registered at ${tilde(taken.root)}`, "choose another with --name");
+
+  const repos: Record<string, RepoConfig> = {};
+  const targets = mode === "in-repo" ? [top] : (options.repos ?? []).map((repo) => path.resolve(cwd, expandHome(repo)));
+  for (const target of targets) {
+    const checkout = await checkoutAt(target);
+    if (!checkout) throw new Refusal(`${tilde(target)} is not a git repo`, "give the folder of a clone");
+    if (mode === "sidecar" && checkout.toplevel === here?.toplevel) {
+      throw new Refusal(`${tilde(target)} contains the pack itself`, "put a sidecar pack outside the repos it covers");
+    }
+    const remote = await originOf(checkout.toplevel);
+    repos[slug(path.basename(checkout.toplevel))] = {
+      path: path.relative(root, checkout.toplevel) || ".",
+      ...(remote ? { remote } : {}),
+      ...guessVerify(checkout.toplevel),
+    } as RepoConfig;
+  }
+  const written = scaffold(mode === "in-repo" ? "pack-in-repo" : "pack-sidecar", root, id);
+  const file = path.join(root, "workspace.json");
+  writeJson(file, { ...readJson<WorkspaceConfig>(file), repos });
+  const pack = await loadPack(root, cwd);
+  await registerPack(pack);
+  const commands = pack.repos.flatMap((repo) =>
+    Object.entries(repo.config.verify ?? {}).map(([name, value]) => `  ${repo.id} ${name}: ${String(value)}`),
+  );
+  return {
+    code: 0,
+    text: [
+      `created ${mode} pack ${id} at ${tilde(root)}: ${written.join(", ")}`,
+      ...(commands.length > 0 ? ["kk verify will run:", ...commands] : ["no check commands yet: add them under repos.<id>.verify in workspace.json, then kk register"]),
+      ...(mode === "sidecar" && pack.repos.length === 0 ? ['no repos yet: add them under "repos" in workspace.json, then kk register'] : []),
+    ].join("\n"),
+    data: { id, mode, root, written, repos: Object.keys(repos) },
+  };
+};
+
+const SKIP = new Set(["node_modules", "venv", "__pycache__", "dist", "build", "target", "Library", "Applications", "Movies", "Music", "Pictures"]);
+
+/** Git repos under `roots`, a few levels down, without looking inside any. */
+const findClones = (roots: string[], maxDepth = 4): string[] => {
+  const found = new Set<string>();
+  const visit = (dir: string, depth: number): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    // A worktree has a `.git` file; the clone itself has the folder.
+    const own = entries.find((entry) => entry.name === ".git");
+    if (own) {
+      if (own.isDirectory()) found.add(realpath(dir));
+      return;
+    }
+    if (depth === maxDepth) return;
+    for (const entry of entries) {
+      if (entry.isDirectory() && !entry.name.startsWith(".") && !SKIP.has(entry.name)) visit(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  for (const root of roots) visit(root, 0);
+  return [...found];
+};
+
+export interface SetupOptions {
+  searchDirs?: string[] | undefined;
+  dryRun?: boolean | undefined;
+  wireT3?: boolean | undefined;
+  /** Run the T3 command instead of printing it. */
+  apply?: boolean | undefined;
+}
+
+export const setup = async (pack: Pack, options: SetupOptions = {}): Promise<Result> => {
+  const lines: string[] = [];
+  const org = pack.config.github?.client_org;
+  const wanted = pack.repos
+    .filter((repo) => !repo.exists)
+    .map((repo) => ({ repo, remote: normalizeRemote(repo.config.remote ?? (org ? `${org}/${repo.id}` : "")) }));
+  const overrides: Record<string, { path: string }> = {};
+  if (wanted.length > 0) {
+    const roots = [
+      ...(options.searchDirs ?? []).map((dir) => path.resolve(expandHome(dir))),
+      path.dirname(pack.mode === "in-repo" ? path.dirname(pack.root) : pack.root),
+    ];
+    const clones = await Promise.all(findClones(roots).map(async (dir) => ({ dir, remote: await originOf(dir) })));
+    for (const { repo, remote } of wanted) {
+      const matches = clones.filter((clone) => remote !== null && clone.remote === remote);
+      if (matches.length === 1) {
+        const { dir } = matches[0]!;
+        overrides[repo.id] = { path: path.relative(pack.root, dir) };
+        lines.push(`found ${repo.id} at ${tilde(dir)}`);
+      } else if (matches.length > 1) {
+        lines.push(`${repo.id} has ${matches.length} clones: ${matches.map(({ dir }) => tilde(dir)).join(", ")}. Put the right one in workspace.local.json`);
+      } else {
+        lines.push(`missing ${repo.id}${remote ? ` (${remote})` : ', which has no "remote" to look for'}`);
+      }
+    }
+  } else {
+    lines.push(`all ${plural(pack.repos.length, "repo")} are where the pack says`);
+  }
+
+  let current = pack;
+  if (Object.keys(overrides).length > 0) {
+    const file = path.join(pack.root, "workspace.local.json");
+    if (options.dryRun) {
+      lines.push(`would write ${Object.keys(overrides).length} path(s) to ${tilde(file)}`);
+    } else {
+      writeJson(file, deepMerge(readJson(file) ?? {}, { repos: overrides }));
+      lines.push(`wrote ${tilde(file)}`);
+      const ignored = await git(pack.root, ["check-ignore", "-q", "workspace.local.json"]);
+      if (!ignored.ok && (await checkoutAt(pack.root))) lines.push("warning: git does not ignore workspace.local.json there");
+      current = await loadPack(pack.root);
+      // Only the paths found above changed, so an approval given before still stands.
+      if (pack.trusted) await registerPack(current);
+    }
+  }
+  if (!pack.trusted) lines.push(`not approved to run its verify commands yet: read them, then kk register ${tilde(pack.root)}`);
+  else if (current === pack && !options.dryRun) await registerPack(pack);
+
+  let command: string[] | null = null;
+  if (options.wireT3) {
+    const root = pack.mode === "in-repo" ? path.dirname(pack.root) : pack.root;
+    const outside = current.repos.filter((repo) => repo.exists && !isInside(repo.configuredPath, root));
+    command = ["t3", "project", "add", root, "--title", pack.id, ...outside.flatMap((repo) => ["--track", repo.configuredPath])];
+    if (options.apply && !options.dryRun) {
+      const ran = spawnSync(command[0]!, command.slice(1), { encoding: "utf8", timeout: 30_000 });
+      if (ran.status !== 0) throw new Error(`t3 project add failed: ${(ran.stderr || ran.stdout || String(ran.error ?? "")).trim()}`);
+      lines.push("added to T3 Code");
+    } else {
+      lines.push("to add it to T3 Code:", `  ${command.map(shellQuote).join(" ")}`, "or run this again with --apply");
+    }
+    lines.push("to check threads as they settle, add a project script in T3 Code's settings that runs: kk verify --fast");
+  }
+  return { code: 0, text: lines.join("\n"), data: { overrides, t3Command: command } };
 };

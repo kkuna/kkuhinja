@@ -75,8 +75,8 @@ export const loadPack = async (rootInput: string, cwd = process.cwd()): Promise<
   const override = readJson(path.join(configDir(), "overrides", `${id}.json`));
   const config = deepMerge(deepMerge(base, local), override);
 
-  // Of the committed file alone: the other two are this machine's own.
-  const commands = commandsDigest(base);
+  // Of what would run, wherever it came from: nothing stops a pack from committing a local file.
+  const commands = commandsDigest(config);
 
   const here = await checkoutAt(cwd);
   const taskFolder = process.env.T3CODE_WORKTREE_PATH

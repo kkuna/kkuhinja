@@ -31,12 +31,15 @@ export const cleanEnv = (extra: Record<string, string> = {}): NodeJS.ProcessEnv 
   return { ...env, ...extra };
 };
 
+/** A repo's own config or a bare repo hidden in its tree must not get to run a program. */
+const SAFE = ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"];
+
 /** Runs git without prompting and without refreshing the index of a repo we only read. */
 export const git = (cwd: string, args: string[], timeout = 15_000): Promise<GitOutput> =>
   new Promise((resolve) => {
     const child = execFile(
       "git",
-      ["-C", cwd, ...args],
+      [...SAFE, "-C", cwd, ...args],
       {
         timeout,
         maxBuffer: 64 * 1024 * 1024,

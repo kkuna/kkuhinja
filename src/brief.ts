@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Pack } from "./types.ts";
-import { readText } from "./util.ts";
+import { readInside } from "./util.ts";
 
 export interface Rules {
   /** Rules that block a merge, continuation lines included. */
@@ -21,7 +21,7 @@ export const readRules = (pack: Pack, tags: ReadonlySet<string> | null): Rules =
   const rules: Rules = { block: [], deprecated: [] };
   let section: "block" | "deprecated" | null = null;
   let open = false;
-  for (const line of (readText(path.join(pack.root, "rules.md")) ?? "").split("\n")) {
+  for (const line of (readInside(pack.root, "rules.md") ?? "").split("\n")) {
     if (/^#{1,3} /.test(line)) {
       section = /^#+ .*\bBLOCK\b/.test(line) ? "block" : /^#+ .*\bDEPRECATED\b/i.test(line) ? "deprecated" : null;
       open = false;
@@ -72,7 +72,7 @@ export const readBrief = (pack: Pack, target: string): Brief | null => {
   }
   const name = names.find((candidate) => candidate.toLowerCase() === `${target.toLowerCase()}.md`);
   if (!name || name.toLowerCase() === "template.md") return null;
-  const text = (readText(path.join(plans, name)) ?? "").trim();
+  const text = (readInside(pack.root, `plans/${name}`) ?? "").trim();
   const line = text.split("\n").slice(0, 40).find((candidate) => /primary repo/i.test(candidate)) ?? "";
   // Whole ids only: `app` is not named by a line about `app-admin`.
   const words = new Set(line.split(/[^\w./-]+/).map((word) => word.replace(/^[./]+|[./]+$/g, "")));
