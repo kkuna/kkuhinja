@@ -132,10 +132,13 @@ const runCheck = async (
     .map((file) => file.slice(subdir.length));
   if (check.run.includes("{files}") && files.length === 0) return result("skip", "no changed file for it");
 
-  const command = check.run
-    // A leading dash would be read as an option.
-    .replaceAll("{files}", () => files.map((file) => shellQuote(file.startsWith("-") ? `./${file}` : file)).join(" "))
-    .replaceAll("{base_ref}", () => shellQuote(changed.base));
+  // In one pass, so a file named like a placeholder stays a file name. A leading dash would be
+  // read as an option.
+  const command = check.run.replace(/\{files\}|\{base_ref\}/g, (token) =>
+    token === "{base_ref}"
+      ? shellQuote(changed.base)
+      : files.map((file) => shellQuote(file.startsWith("-") ? `./${file}` : file)).join(" "),
+  );
   const started = Date.now();
   const env = isRecord(repo.config.verify?.env) ? (repo.config.verify.env as Record<string, string>) : {};
   const timeout = check.timeout_s ?? DEFAULT_TIMEOUT_S;
@@ -226,12 +229,12 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       pack.registered
         ? `the verify commands of ${pack.id} changed since it was registered`
         : `${pack.id} is not registered, so its verify commands have not been approved`,
-      `read "verify" in ${tilde(path.join(pack.root, "workspace.json"))}, then kk register ${tilde(pack.root)}`,
+      `check with the user, then kk register ${tilde(pack.root)}, which lists the commands it approves`,
     );
   }
 
   const results: CheckResult[] = [];
-  const revisions: { repo: string; head: string; uncommitted: number }[] = [];
+  const revisions: { repo: string; path: string; head: string; uncommitted: number }[] = [];
   for (const repo of repos) {
     if (!repo.exists) {
       results.push({ repo: repo.id, name: "checkout", state: "fail", detail: "the repo is not on this machine", digest: [], seconds: 0 });
@@ -239,7 +242,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       continue;
     }
     const before = await snapshot(repo);
-    revisions.push({ repo: repo.id, head: before.head, uncommitted: before.files.size });
+    revisions.push({ repo: repo.id, path: repo.path, head: before.head, uncommitted: before.files.size });
     say(`${repo.id} @ ${before.head.slice(0, 12)}${before.files.size > 0 ? ` with ${plural(before.files.size, "uncommitted file")}` : ""} in ${tilde(repo.path)}`);
     const checks = checksOf(repo);
     if (checks.length === 0) {

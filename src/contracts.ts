@@ -55,7 +55,7 @@ const checkPin = async (pack: Pack, pin: WatchedFile): Promise<PinStatus> => {
   if (!blob) return { pin, state: "missing", detail: `gone from ${pin.ref}`, blob, commit };
   if (blob === pin.pinned_blob) return { pin, state: "ok", detail: "", blob, commit };
   const log = /^[0-9a-f]{4,64}$/i.test(pin.pinned_commit ?? "")
-    ? await git(repo.path, ["log", "--format=%h %s", "-3", "--end-of-options", `${pin.pinned_commit}..${commit}`, "--", pin.file])
+    ? await git(repo.path, ["log", "--format=%h %s", "-3", "--no-show-signature", "--end-of-options", `${pin.pinned_commit}..${commit}`, "--", pin.file])
     : null;
   const why = log?.ok && log.out ? log.out.split("\n").map((line) => truncate(oneLine(line), 90)).join("; ") : "";
   return { pin, state: "drifted", detail: `${pin.pinned_commit ?? "?"} -> ${commit}${why ? `: ${why}` : ""}`, blob, commit };

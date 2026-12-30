@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { checkoutAt, git, normalizeRemote, originOf } from "./git.ts";
 import { findPackRoot, IN_REPO_DIR, loadPack } from "./pack.ts";
 import { readRegistry, registerPack, unregisterPack } from "./registry.ts";
+import { checksOf } from "./verify.ts";
 import type { Pack, PackMode, RepoConfig, Result, WorkspaceConfig } from "./types.ts";
 import {
   deepMerge,
@@ -21,13 +22,24 @@ import {
   writeJson,
 } from "./util.ts";
 
+/** Every command `verify` could run for the pack as it is now, local files included. */
+const commandLines = (pack: Pack): string[] =>
+  pack.repos.flatMap((repo) => {
+    const env = Object.entries((repo.config.verify?.env as Record<string, string> | undefined) ?? {}).map(([name, value]) => `${name}=${value}`);
+    return checksOf(repo).map((check) =>
+      `  ${repo.id}${repo.config.subdir ? `/${repo.config.subdir}` : ""} ${check.name}: ${[...env, check.run].join(" ")}`,
+    );
+  });
+
 export const register = async (target: string, cwd = process.cwd()): Promise<Result> => {
   const pack = await loadPack(await findPackRoot({ pack: path.resolve(cwd, target), cwd }), cwd);
+  const commands = commandLines(pack);
   const entry = await registerPack(pack);
   const missing = pack.repos.filter((repo) => !repo.exists);
   const lines = [
     `registered ${pack.id} (${pack.mode}) at ${tilde(pack.root)}`,
     `${plural(Object.keys(entry.repos).length, "repo")} found: work in any of them, or a worktree of one, now finds this pack`,
+    ...(commands.length > 0 ? ["approved for kk verify:", ...commands] : ["no verify commands yet"]),
     ...missing.map((repo) => `missing ${repo.id}: no git repo at ${tilde(repo.configuredPath)}`),
   ];
   return {
@@ -132,6 +144,9 @@ export const init = async (options: InitOptions = {}): Promise<Result> => {
   if (fs.existsSync(path.join(root, "workspace.json"))) {
     throw new Refusal(`${tilde(root)} already has a workspace.json`, `kk register ${tilde(root)}`);
   }
+  if (fs.existsSync(path.join(root, "workspace.local.json"))) {
+    throw new Refusal(`${tilde(root)} has a workspace.local.json but no pack`, "remove it first: it would add to what the new pack runs");
+  }
   const id = slug(options.name ?? path.basename(top));
   const taken = readRegistry().packs[id];
   if (taken) throw new Refusal(`a pack named ${id} is already registered at ${tilde(taken.root)}`, "choose another with --name");
@@ -156,9 +171,7 @@ export const init = async (options: InitOptions = {}): Promise<Result> => {
   writeJson(file, { ...readJson<WorkspaceConfig>(file), repos });
   const pack = await loadPack(root, cwd);
   await registerPack(pack);
-  const commands = pack.repos.flatMap((repo) =>
-    Object.entries(repo.config.verify ?? {}).map(([name, value]) => `  ${repo.id} ${name}: ${String(value)}`),
-  );
+  const commands = commandLines(pack);
   return {
     code: 0,
     text: [

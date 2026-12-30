@@ -8,8 +8,7 @@ import { decide } from "../src/memory.ts";
 import { loadPack } from "../src/pack.ts";
 import { gather, renderStatusHtml, renderStatusText } from "../src/status-html.ts";
 import type { Pack } from "../src/types.ts";
-import { Refusal } from "../src/util.ts";
-import { checksOf, digestOf, verify, type CheckResult, type VerifyOptions } from "../src/verify.ts";
+import { digestOf, verify, type CheckResult, type VerifyOptions } from "../src/verify.ts";
 import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
@@ -61,11 +60,11 @@ test("a repo without checks fails, and skipping everything is not a pass", async
 });
 
 test("{files} holds changed files of the stack, relative to subdir and quoted", async () => {
-  write(at("api"), { "app/it's $(touch pwned).py": "", "app/-rf.py": "", "app/notes.txt": "", "src/a.py": "changed" });
+  write(at("api"), { "app/it's $(touch pwned).py": "", "app/-rf.py": "", "app/{base_ref}.py": "", "app/notes.txt": "", "src/a.py": "changed" });
   const out = at("out");
   const result = await run({ lint: `printf '%s\\n' {files} > ${out}` }, {}, { subdir: "app" });
   assert.equal(result.code, 0, result.text);
-  assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["./-rf.py", "it's $(touch pwned).py"]);
+  assert.deepEqual(fs.readFileSync(out, "utf8").trim().split("\n").sort(), ["./-rf.py", "it's $(touch pwned).py", "{base_ref}.py"]);
   assert.equal(fs.existsSync(at("api/app/pwned")), false);
 });
 
@@ -125,8 +124,7 @@ test("without a target, touched repos are verified, and agent files fail it", as
 });
 
 test("a malformed check is explained", async () => {
-  const shop = await pack({ test: { command: "x" } });
-  assert.throws(() => checksOf(shop.repos[0]!), Refusal);
+  await assert.rejects(pack({ test: { command: "x" } }), /check test of api has no command/);
   assert.equal(digestOf(`${"x\n".repeat(99)}`).length, 30);
 });
 

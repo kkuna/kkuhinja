@@ -207,6 +207,27 @@ const commands: Record<string, Command> = {
     run: async (_args, values) =>
       (await import("./status-html.ts")).statusCommand(await open(values), text(values, "html")),
   },
+  mcp: {
+    usage: "mcp",
+    about: "Serve preflight, recall, decide and verify as MCP tools over stdio.",
+    run: async (_args, values) => {
+      await (await import("./mcp.ts")).serve(text(values, "pack"));
+      return null;
+    },
+  },
+  "install-global": {
+    usage: "install-global",
+    about: "Link kk into ~/.local/bin and its skill into the agents' skill folders.",
+    run: async () => (await import("./install.ts")).installGlobal(),
+  },
+  "install-workflows": {
+    usage: "install-workflows [<name>...] [--force]",
+    about: "Copy the T3 Code workflows into ~/.t3/workflows. Never changes T3's settings.",
+    options: { force: boolean },
+    args: Infinity,
+    run: async (only, values) =>
+      (await import("./install.ts")).installWorkflows({ only, force: flag(values, "force") }),
+  },
 };
 
 /** Lets `--paths a b` mean `--paths a --paths b`, which is how people and agents write it. */

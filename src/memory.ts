@@ -54,9 +54,10 @@ export const openDatabase = (file: string, schema: string): DatabaseSync => {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file);
   try {
-    // First, so that switching to WAL waits for another process doing the same.
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    db.exec(schema);
+    // No WAL: switching to it can fail as busy without waiting, when several processes open a new
+    // database at once. For the same reason the schema is made while holding the write lock.
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+    db.exec(`BEGIN IMMEDIATE; ${schema} COMMIT;`);
     fs.chmodSync(file, 0o600);
     return db;
   } catch (error) {

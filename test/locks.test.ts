@@ -84,13 +84,13 @@ test("many processes racing for one path: exactly one wins", async () => {
   const cwd = path.join(dir, "pack");
   const bin = path.join(import.meta.dirname, "../bin/kk");
   const codes = await Promise.all(
-    Array.from({ length: 8 }, (_, i) =>
+    Array.from({ length: 12 }, (_, i) =>
       new Promise<number | null>((resolve) => {
         spawn(bin, ["lock", "acquire", "--repo", "api", "--paths", "src", "--owner", `racer-${i}`], { cwd, stdio: "ignore" }).on("exit", resolve);
       }),
     ),
   );
-  assert.deepEqual(codes.toSorted(), [0, 2, 2, 2, 2, 2, 2, 2]);
+  assert.deepEqual(codes.toSorted(), [0, ...Array<number>(11).fill(2)]);
 });
 
 test("a claim survives the command that made it, and a T3 thread owns its claims", () => {

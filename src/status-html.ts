@@ -3,7 +3,7 @@ import { checkAllParity, checkPins, type ParityStatus, type PinStatus } from "./
 import { diagnose, type Finding } from "./doctor.ts";
 import { repoStatus, type RepoStatus } from "./git.ts";
 import { activeLocks, describeLock, type Lock } from "./locks.ts";
-import { recentDecisions, type Decision } from "./memory.ts";
+import { recentDecisions, staleDecisions, type Decision } from "./memory.ts";
 import { checkPollution, type Violation } from "./pollution.ts";
 import type { Pack, Result } from "./types.ts";
 import { expandHome, plural, tilde, truncate, writeFileAtomic } from "./util.ts";
@@ -20,6 +20,8 @@ export interface Status {
   locks: Lock[];
   findings: Finding[];
   decisions: Decision[];
+  /** Decisions citing a file that has changed since. */
+  stale: Decision[];
 }
 
 export const gather = async (pack: Pack): Promise<Status> => {
@@ -48,6 +50,7 @@ export const gather = async (pack: Pack): Promise<Status> => {
     locks: activeLocks(pack),
     findings,
     decisions: recentDecisions(pack, 8),
+    stale: staleDecisions(pack),
   };
 };
 
@@ -61,6 +64,7 @@ const problems = (status: Status): { level: "fail" | "warn"; text: string }[] =>
   ...status.pins
     .filter((pin) => pin.state === "drifted" || pin.state === "missing")
     .map((pin) => ({ level: "warn" as const, text: `Contract ${pin.state}: ${pin.pin.repo}:${pin.pin.file} ${pin.detail}` })),
+  ...status.stale.map((decision) => ({ level: "warn" as const, text: `Decision #${decision.id} cites a file that changed: ${decision.title}` })),
   ...status.findings.filter((finding) => finding.level === "warn").map((finding) => ({ level: "warn" as const, text: finding.text })),
 ];
 

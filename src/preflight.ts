@@ -62,6 +62,8 @@ export interface PreflightData {
   conflicts: Lock[];
   decisions: Decision[];
   verify: string;
+  /** The same as a person would read it. */
+  text: string;
 }
 
 /** `## Goal` and the title say what a brief is about; the rest is mostly process. */
@@ -89,7 +91,7 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
         };
         if (!repo.exists) return { ...base, status: null, error: "no git repo there; kk setup looks for clones" };
         try {
-          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, (options.fetch ?? false) && pack.registered), error: null };
+          return { ...base, status: await repoStatus(repo.path, repo.commonDir!, (options.fetch ?? false) && pack.trusted), error: null };
         } catch (error) {
           return { ...base, status: null, error: (error as Error).message };
         }
@@ -127,8 +129,10 @@ export const preflight = async (pack: Pack, options: PreflightOptions = {}): Pro
     conflicts,
     decisions: recalled.items,
     verify: ["kk verify", task ?? (repos.length === 1 ? repos[0]!.id : "")].join(" ").trim(),
+    text: "",
   };
-  return { code: 0, text: render(pack, data, repos, options.compact ?? false), data };
+  data.text = render(pack, data, repos, options.compact ?? false);
+  return { code: 0, text: data.text, data };
 };
 
 const relevantToRepos = (decisions: Decision[], repos: Repo[]): Decision[] =>
