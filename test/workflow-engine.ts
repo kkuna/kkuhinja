@@ -22,6 +22,7 @@ export const workflows = new Map<string, { payload: Schema.Codec<any>; body: Bod
 /** What the test plays: the agents, the person who answers, and what each was asked. */
 export const play = {
   calls: [] as AgentCall[],
+  /** An `Error` it returns is a failure of the agent. */
   agent: ((): unknown => "") as (call: AgentCall) => unknown,
   answer: null as string | null,
   /** Used up before `answer` is. */
@@ -34,6 +35,12 @@ const kept = new Map<string, unknown>();
 const once = (name: string) => {
   assert.ok(!names.has(name), `two steps are named ${name}`);
   names.add(name);
+};
+const ask = (name: string, options: Omit<AgentCall, "name">): unknown => {
+  once(name);
+  const call = { name, ...options };
+  play.calls.push(call);
+  return play.agent(call);
 };
 const fit = (schema: Schema.Codec<any> | undefined, value: unknown) =>
   schema ? Schema.decodeUnknownSync(schema)(value === undefined ? undefined : JSON.parse(JSON.stringify(value))) : value;
@@ -53,13 +60,16 @@ before(async () => {
       workflow: (name: string, options: { payload: Schema.Codec<any> }, body: Body) => workflows.set(name, { payload: options.payload, body }),
       step: (name: string, { returns }: { returns: Schema.Codec<any> }, code: Effect.Effect<any, any>) =>
         Effect.suspend(() => (once(name), Effect.map(code, (value) => fit(returns, value)))),
-      agent: (name: string, options: Omit<AgentCall, "name"> & { returns?: Schema.Codec<any> }) =>
-        Effect.sync(() => {
-          once(name);
-          const call = { name, ...options };
-          play.calls.push(call);
-          return { value: fit(options.returns, play.agent(call)), thread: { threadId: "thread-1" } };
-        }),
+      agent: Object.assign((name: string, options: Omit<AgentCall, "name"> & { returns?: Schema.Codec<any> }) =>
+        Effect.sync(() => ({ value: fit(options.returns, ask(name, options)), thread: { threadId: "thread-1" } })), {
+        try: (name: string, options: Omit<AgentCall, "name"> & { returns?: Schema.Codec<any> }) =>
+          Effect.sync(() => {
+            const said = ask(name, options);
+            return said instanceof Error
+              ? { outcome: "failed", reason: said.message }
+              : { outcome: "done", value: fit(options.returns, said), thread: { threadId: `thread-of-${name}` } };
+          }),
+      }),
       ask: (name: string, options: { title: string }) =>
         Effect.sync(() => {
           once(name);

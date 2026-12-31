@@ -3,9 +3,10 @@
 import { realpathSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { type Models, start as startAgent } from "./agents.ts";
 import { briefId, commitOf, headsOf, kk, packArgs } from "./kk.ts";
 
-const { step, agent, stop } = T3;
+const { step, stop } = T3;
 
 export interface ReviewOptions {
   readonly repo: string;
@@ -16,7 +17,8 @@ export interface ReviewOptions {
   /** What was asked for, when no brief says it. */
   readonly asked?: string | undefined;
   readonly pack?: string | undefined;
-  readonly model?: { readonly instanceId: string; readonly model: string } | undefined;
+  /** Who reviews, in order: the next one takes over when a subscription runs out. */
+  readonly models: Models;
 }
 
 const Start = Schema.Struct({
@@ -129,7 +131,7 @@ const fileName = (...parts: (string | undefined)[]): string =>
 
 /** `label` keeps the steps of several reviews in one run apart. */
 export const review = Effect.fn(function* (options: ReviewOptions, runId: string, label = "") {
-  const { repo, folder, change, worktree, task, asked, pack, model } = options;
+  const { repo, folder, change, worktree, task, asked, pack, models } = options;
   if (change !== undefined && worktree !== undefined) return yield* stop("name a change or a worktree to review, not both");
   const name = change ?? "files on disk";
   const start = yield* step(
@@ -167,10 +169,10 @@ export const review = Effect.fn(function* (options: ReviewOptions, runId: string
     if (!touched) return yield* stop(`nothing in ${place} differs from the default branch`);
     before = yield* onDisk("before");
   }
-  const found = yield* agent(`${label}review`, {
+  const found = yield* startAgent<typeof Review.Type>(`${label}review`, models, (who) => ({
     project: folder,
     title: `Review ${repo}: ${name}`,
-    ...(model ? { model } : {}),
+    ...who,
     timeout: "2 hours",
     returns: Review,
     brief: `Change to review in the ${repo} repo: ${
@@ -178,7 +180,7 @@ export const review = Effect.fn(function* (options: ReviewOptions, runId: string
         ? `the files as they are now in ${place}, against the merge base with the default branch. Uncommitted and untracked files are part of it. Change nothing there: if a file differs afterwards, the review does not count.`
         : `${change}${heads !== null && heads.length > 0 ? `, at commit ${heads.join(" or ")}` : ""}`
     }${asked ? `\n\nWhat was asked for: ${asked}` : ""}\n\n${BRIEF}\n\n# Briefing from the project's pack\n\n${start.briefing}`,
-  });
+  }));
   let identity: string[];
   let reviewed: string | null = null;
   let checked: typeof Checked.Type;
@@ -231,5 +233,5 @@ export const review = Effect.fn(function* (options: ReviewOptions, runId: string
       catch: (cause) => new Error(`could not write the review: ${String(cause)}`),
     }),
   );
-  return { verdict, refused, head: reviewed, tree: identity.length > 0 ? null : checked.tree, brief: start.brief, checks: { passed: checked.verified, warnings: checked.warnings }, findings: found.value.findings, questions: found.value.questions, file };
+  return { verdict, refused, head: reviewed, tree: identity.length > 0 ? null : checked.tree, brief: start.brief, checks: { passed: checked.verified, warnings: checked.warnings }, findings: found.value.findings, questions: found.value.questions, by: found.who?.model ?? "the project's default model", file };
 });

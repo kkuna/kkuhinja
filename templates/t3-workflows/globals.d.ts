@@ -39,6 +39,15 @@ interface Tick {
   readonly scheduledAt: string;
 }
 
+interface AgentCall {
+  <A = string>(name: string, options: AgentOptions<A>): Fx<{ readonly value: A; readonly thread: AgentThread }>;
+  /** Gives a failure back as data, where the plain call pauses the run. */
+  try<A = string>(
+    name: string,
+    options: AgentOptions<A>,
+  ): Fx<{ readonly outcome: "done"; readonly value: A; readonly thread: AgentThread } | { readonly outcome: "failed"; readonly reason: string }>;
+}
+
 interface T3Api {
   workflow<P>(
     name: string,
@@ -46,7 +55,7 @@ interface T3Api {
     body: (payload: P, run: { readonly id: string }) => Fx<unknown, StopRun>,
   ): unknown;
   step<A, E>(name: string, options: { readonly returns: Codec<A> }, code: Fx<A, E>): Fx<A>;
-  agent<A = string>(name: string, options: AgentOptions<A>): Fx<{ readonly value: A; readonly thread: AgentThread }>;
+  readonly agent: AgentCall;
   ask<const Choices extends readonly string[]>(
     name: string,
     options: { readonly title: string; readonly choices: Choices; readonly data?: unknown; readonly timeout?: string },

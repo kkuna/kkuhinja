@@ -1,16 +1,18 @@
 // The building half of kk-implement and kk-deliver: brief an agent from the pack, check its work with
 // the repo's real commands, and send failures back to it.
 import { realpathSync } from "node:fs";
+import { goOn, type Models, start as startAgent, type Who } from "./agents.ts";
 import { briefId, isTicket, kk, packArgs } from "./kk.ts";
 
-const { step, agent } = T3;
+const { step } = T3;
 
 export interface BuildOptions {
   readonly repo: string;
   readonly task: string;
   readonly folder: string;
   readonly pack?: string | undefined;
-  readonly model?: { readonly instanceId: string; readonly model: string } | undefined;
+  /** Who builds, in order: the next one takes over when a subscription runs out. */
+  readonly models: Models;
 }
 
 const Start = Schema.Struct({
@@ -37,15 +39,17 @@ const Checked = Schema.Struct({
   failures: Schema.Array(Schema.String),
 });
 
+type Codec<A> = NonNullable<Parameters<typeof T3.agent<A>>[1]["returns"]>;
 type Thread = { readonly threadId: string };
 export interface Work {
   readonly value: typeof Built.Type;
   readonly thread: Thread;
+  readonly who: Who | null;
 }
 
 const FIXES = 2;
 
-export const prepare = ({ repo, task, folder, pack }: BuildOptions, label = "") =>
+export const prepare = ({ repo, task, folder, pack }: Omit<BuildOptions, "models">, label = "") =>
   step(
     `${label}preflight`,
     { returns: Start },
@@ -57,11 +61,11 @@ export const prepare = ({ repo, task, folder, pack }: BuildOptions, label = "") 
     })),
   );
 
-export const implement = ({ repo, task, folder, model }: BuildOptions, start: typeof Start.Type) =>
-  agent("implement", {
+export const implement = ({ repo, task, folder, models }: BuildOptions, start: typeof Start.Type) =>
+  startAgent<typeof Built.Type>("implement", models, (who) => ({
     project: folder,
     title: `${repo}: ${task}`,
-    ...(model ? { model } : {}),
+    ...who,
     workspace: start.base
       ? { type: "worktree", baseRef: start.base, startFromOrigin: true }
       : { type: "worktree", baseRef: "HEAD" },
@@ -77,15 +81,40 @@ export const implement = ({ repo, task, folder, model }: BuildOptions, start: ty
       "",
       start.briefing,
     ].join("\n"),
-  });
+  }));
+
+/** Goes on with the work where it is, with another model if the builder's has run out. */
+export const carryOn = <A>(
+  name: string,
+  { repo, task, folder, models }: BuildOptions,
+  start: typeof Start.Type,
+  work: Work,
+  path: string,
+  options: { readonly timeout: string; readonly returns: Codec<A>; readonly brief: string },
+) =>
+  goOn<A>(name, work, models, options, (who) => ({
+    ...options,
+    ...who,
+    project: folder,
+    title: `${repo}: ${task} (taken over)`,
+    brief: [
+      `Another agent worked on this in the ${repo} repo and cannot go on: ${task}`,
+      `Its work is in the worktree ${path}, uncommitted. Read it first, and edit only there. The last thing it said: ${work.value.summary}`,
+      "",
+      options.brief,
+      "",
+      "What the project's pack says about this repo:",
+      "",
+      start.briefing,
+    ].join("\n"),
+  }));
 
 /** Sends the builder back to its own work, in the worktree it already has. */
-export const rework = (name: string, work: Work, path: string, why: string) =>
-  agent(name, {
-    thread: work.thread,
+export const rework = (name: string, options: BuildOptions, start: typeof Start.Type, work: Work, path: string, why: string) =>
+  carryOn<typeof Built.Type>(name, options, start, work, path, {
     timeout: "2 hours",
     returns: Built,
-    brief: `${why}\n\nWork in the same worktree (${path}) and leave the change uncommitted, then return the same fields again.`,
+    brief: `${why}\n\nWork in the same worktree (${path}) and leave the change uncommitted, then return its path, a summary and the risks again.`,
   });
 
 export type Settled =
@@ -94,12 +123,13 @@ export type Settled =
 
 /** Checks the work and has failures fixed, until it passes or it is plain that it will not. */
 export const settle = Effect.fn(function* (
-  { repo, folder, pack }: BuildOptions,
+  options: BuildOptions,
   start: typeof Start.Type,
   first: Work,
   known: string | null = null,
   label = "",
 ) {
+  const { repo, folder, pack } = options;
   let work = first;
   let home = known;
   for (let round = 0; ; round++) {
@@ -142,6 +172,6 @@ export const settle = Effect.fn(function* (
     if (checked.verdict === "PASS") return { ok: true, work, checked } satisfies Settled as Settled;
     if (checked.verdict !== "FAIL") return stuck(`no check applied to the change in ${worktree}, so nothing shows it works`);
     if (round === FIXES) return stuck(`still failing after ${FIXES} fixes, in ${worktree}: ${checked.failures.join("; ").slice(0, 600)}`);
-    work = yield* rework(`${label}fix-${round + 1}`, work, checked.path, `The repo's checks fail on your change. Fix the cause, not the check.\n\n${checked.failures.join("\n\n")}`);
+    work = yield* rework(`${label}fix-${round + 1}`, options, start, work, checked.path, `The repo's checks fail on your change. Fix the cause, not the check.\n\n${checked.failures.join("\n\n")}`);
   }
 });

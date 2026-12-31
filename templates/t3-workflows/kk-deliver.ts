@@ -3,12 +3,12 @@
 // is committed or pushed before they say so, and nothing is ever merged.
 //
 //   t3 workflow start kk-deliver --key <task> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","model":{"instanceId":"<provider>","model":"<model>"},"reviewer":{"instanceId":"<provider>","model":"<model>"}}'
-import { implement, prepare, rework, type Settled, settle } from "./kk-lib/build.ts";
-import { briefId, isTicket, kk, Model, packArgs } from "./kk-lib/kk.ts";
+import { available, type Models, modelsOf, reviewersOf, type Who } from "./kk-lib/agents.ts";
+import { carryOn, implement, prepare, rework, type Settled, settle, type Work } from "./kk-lib/build.ts";
+import { briefId, commitOf, headsOf, isTicket, kk, Model, packArgs } from "./kk-lib/kk.ts";
 import { review } from "./kk-lib/review.ts";
-import { usedUp } from "./kk-lib/usage.ts";
 
-const { workflow, step, agent, ask, title, stop } = T3;
+const { workflow, step, ask, title, stop } = T3;
 
 const Payload = Schema.Struct({
   repo: Schema.String,
@@ -18,8 +18,10 @@ const Payload = Schema.Struct({
   folder: Schema.String,
   pack: Schema.optional(Schema.String),
   model: Schema.optional(Model),
-  /** Reviews the work. Another model than the builder's sees other things. Default: `model`. */
+  /** Reviews the work. Default: the first model that is not the builder's, if there is one. */
   reviewer: Schema.optional(Model),
+  /** Who takes over, in order, when a subscription runs out. */
+  fallback: Schema.optional(Schema.Array(Model)),
 });
 const Delivered = Schema.Struct({ commit: Schema.String, pullRequest: Schema.NullOr(Schema.String) });
 
@@ -36,22 +38,25 @@ workflow(
   { version: 1, payload: Payload },
   Effect.fn(function* (payload, run) {
     const { repo, task, folder, pack, model } = payload;
-    const reviewer = payload.reviewer ?? model;
+    const models = modelsOf(model, payload.fallback);
+    const options = { ...payload, models };
+    // A named reviewer is only replaced by someone who was named as well.
+    const reviewers = (builder: Who | null): Models =>
+      payload.reviewer && !payload.fallback ? [payload.reviewer] : reviewersOf(payload.reviewer, models, builder);
     yield* title(`Deliver ${repo}: ${task}`);
-    const short = yield* step(
-      "limits",
-      { returns: Schema.Array(Schema.String) },
-      Effect.promise(() => usedUp([model, reviewer].flatMap((who) => (who ? [who.instanceId] : [])))),
-    );
-    if (short.length > 0) return yield* stop(`not started: ${short.join("; ")}`);
+    // Without anyone to build or to review there is no point in starting.
+    for (const [name, who] of [["limits", models], ["reviewer-limits", reviewers(model ?? null)]] as const) {
+      const left = yield* available(name, who);
+      if (left.models.length === 0) return yield* stop(`not started: ${left.why.join("; ")}`);
+    }
 
-    let start = yield* prepare(payload);
-    let work = yield* implement(payload, start);
+    let start = yield* prepare(options);
+    let work: Work = yield* implement(options, start);
     let home: string | null = null;
     let returns = 0;
     for (let round = 1; ; round++) {
       const label = `round-${round}-`;
-      const settled: Settled = yield* settle(payload, start, work, home, label);
+      const settled: Settled = yield* settle(options, start, work, home, label);
       work = settled.work;
       const place: string = settled.ok ? settled.checked.path : settled.path;
       home = place;
@@ -62,7 +67,7 @@ workflow(
         stuck = settled.why;
       } else {
         const found = yield* review(
-          { repo, folder, worktree: place, pack, model: reviewer, ...(isTicket(task) ? { task } : { asked: task }) },
+          { repo, folder, worktree: place, pack, models: reviewers(work.who), ...(isTicket(task) ? { task } : { asked: task }) },
           run.id,
           label,
         );
@@ -75,7 +80,7 @@ workflow(
           const answer = yield* ask(`${label}approve`, {
             title: `${repo}: ${task} is built, checked and reviewed. What now?`,
             choices: [PULL_REQUEST, COMMIT, BACK, LEAVE],
-            data: { summary: work.value.summary, risks: work.value.risks, worktree: place, warnings: found.checks.warnings, notes: points, review: found.file },
+            data: { summary: work.value.summary, risks: work.value.risks, worktree: place, builtBy: work.who?.model ?? "the project's default model", reviewedBy: found.by, warnings: found.checks.warnings, notes: points, review: found.file },
             timeout: "7 days",
           });
           if (Option.isNone(answer) || answer.value.choice === LEAVE) return yield* stop(`approved by review, left uncommitted in ${place}`);
@@ -95,15 +100,16 @@ workflow(
               kk(place, ["receipt", repo, ...packArgs(pack)], (data) => ({ tree: String(data.repos[0].tree), verified: data.verified === true })),
             );
             if (now !== found.brief) {
-              start = yield* prepare(payload, `${label}new-`);
+              // Only what was asked is new: the worktree still starts where it did.
+              const { briefing, brief } = yield* prepare(options, `${label}new-`);
+              start = { ...start, briefing, brief };
               why = `The brief changed after your work was reviewed. Make the change match it as it is now.\n\n${start.briefing}`;
             } else if (files.tree !== found.tree || !files.verified) {
               // Edited since: whoever did it, it needs checks and a review of its own.
               continue;
             } else {
               const wanted = answer.value.choice === PULL_REQUEST;
-              const sent = yield* agent(`${label}deliver`, {
-                thread: work.thread,
+              const sent = yield* carryOn<typeof Delivered.Type>(`${label}deliver`, options, start, work, place, {
                 timeout: "1 hour",
                 returns: Delivered,
                 brief: [
@@ -115,7 +121,8 @@ workflow(
                   "Return the full id of the commit, and the pull request's address or null.",
                 ].join("\n"),
               });
-              const { commit, pullRequest } = sent.value;
+              const { pullRequest } = sent.value;
+              const commit = sent.value.commit.trim().toLowerCase();
               const committed = yield* step(
                 `${label}delivered`,
                 { returns: Schema.String },
@@ -124,8 +131,17 @@ workflow(
               if (committed !== found.tree) {
                 return yield* stop(`${commit} does not hold what was approved${pullRequest ? `, and ${pullRequest} shows it` : ""}. Look at it before you merge: a commit hook or the agent changed the files`);
               }
+              // The commit is right. So must be what the branch and the pull request show.
+              const last = yield* step(
+                `${label}last-commits`,
+                { returns: Schema.Struct({ branch: Schema.NullOr(Schema.String), request: Schema.NullOr(Schema.Array(Schema.String)) }) },
+                Effect.promise(async () => ({ branch: await commitOf(place, "HEAD"), request: pullRequest ? await headsOf(place, pullRequest) : [] })),
+              );
+              const other = [last.branch, ...(pullRequest ? (last.request ?? []) : [])].find((id) => !id?.startsWith(commit));
+              if (other !== undefined) return yield* stop(`${commit} is what was approved, but ${other} came after it${pullRequest ? `. Look at ${pullRequest} before you merge` : ""}`);
               if (wanted && !pullRequest) return yield* stop(`committed as ${commit} in ${place}, but no pull request was opened`);
-              return { commit, pullRequest, worktree: place, review: found.file, rounds: round };
+              // Not every host lets git ask for a pull request.
+              return { commit, pullRequest, pullRequestChecked: pullRequest !== null && last.request !== null, worktree: place, review: found.file, rounds: round };
             }
           }
         } else {
@@ -145,7 +161,7 @@ workflow(
         returns = 0;
         if (answer.value.reason) why = `${why}\n\nThe person who asked for this says: ${answer.value.reason}`;
       }
-      work = yield* rework(`${label}rework`, work, place, why);
+      work = yield* rework(`${label}rework`, options, start, work, place, why);
     }
   }),
 );

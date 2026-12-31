@@ -5,6 +5,7 @@
 // kk-implement leaves behind.
 //
 //   t3 workflow start kk-review --key <change> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","change":"pull request 41","model":{"instanceId":"<provider>","model":"<model>"}}'
+import { modelsOf } from "./kk-lib/agents.ts";
 import { Model } from "./kk-lib/kk.ts";
 import { review } from "./kk-lib/review.ts";
 
@@ -20,13 +21,15 @@ const Payload = Schema.Struct({
   task: Schema.optional(Schema.String),
   pack: Schema.optional(Schema.String),
   model: Schema.optional(Model),
+  /** Who takes over, in order, when a subscription runs out. */
+  fallback: Schema.optional(Schema.Array(Model)),
 });
 workflow(
   "kk-review",
-  { version: 6, payload: Payload },
+  { version: 7, payload: Payload },
   Effect.fn(function* (payload, run) {
     yield* title(`Review ${payload.repo}: ${payload.change ?? "files on disk"}`);
-    const { findings, questions: _questions, ...result } = yield* review(payload, run.id);
+    const { findings, questions: _questions, ...result } = yield* review({ ...payload, models: modelsOf(payload.model, payload.fallback) }, run.id);
     return { ...result, findings: findings.length };
   }),
 );
