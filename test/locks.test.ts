@@ -110,6 +110,36 @@ test("a claim does not depend on the time zone it is looked at from", () => {
   assert.match(kk(path.join(dir, "api"), ["lock", "status"], { TZ: "America/Los_Angeles" }).out, /docs/);
 });
 
+test("lock list shows what lock status shows, and changes no claim", () => {
+  const cwd = path.join(dir, "api");
+  kk(dir, ["register", path.join(dir, "pack")]);
+  const same = (...flags: string[]) => {
+    const list = kk(cwd, ["lock", "list", ...flags]);
+    assert.deepEqual(list, kk(cwd, ["lock", "status", ...flags]));
+    assert.equal(list.code, 0);
+    return list.out;
+  };
+  same();
+  same("--json");
+  // The minutes left are rounded, so on a fresh claim they stay the same for half a minute.
+  claim("ann", ["docs"]);
+  const held = activeLocks(pack);
+  assert.match(same(), /docs.*held by ann/);
+  assert.match(JSON.stringify(JSON.parse(same("--json"))), /"owner":"ann"/);
+  assert.deepEqual(activeLocks(pack), held);
+});
+
+test("a lock action that does not exist is refused, and the refusal and usage name list", () => {
+  const cwd = path.join(dir, "api");
+  kk(dir, ["register", path.join(dir, "pack")]);
+  for (const action of [["lists"], []]) {
+    const refused = kk(cwd, ["lock", ...action]);
+    assert.equal(refused.code, 2);
+    assert.match(refused.err, /next: .*\blist\b/);
+  }
+  assert.match(kk(cwd, ["lock", "--help"]).out, /\| list \|/);
+});
+
 test("release by path gives back only what those paths hold", () => {
   claim("ann", ["src"]);
   claim("ann", ["tests/a.py"]);

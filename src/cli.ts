@@ -146,7 +146,7 @@ const commands: Record<string, Command> = {
     },
   },
   lock: {
-    usage: "lock <acquire [--task <id>] [--ttl <min>] | release [--id <n> [--force]] | status | gc> [--repo <id>] [--paths <file>...] [--owner <name>]",
+    usage: "lock <acquire [--task <id>] [--ttl <min>] | release [--id <n> [--force]] | status | list | gc> [--repo <id>] [--paths <file>...] [--owner <name>]",
     about: "Claim files in a shared checkout. A conflict is refused at once, never waited for.",
     options: { repo: string, paths: strings, task: string, ttl: string, owner: string, id: string, force: boolean },
     args: 1,
@@ -154,7 +154,7 @@ const commands: Record<string, Command> = {
       const locks = await import("./locks.ts");
       if (action === "gc") return locks.collectLocks();
       const pack = await open(values);
-      if (action === "status") return locks.lockStatus(pack);
+      if (action === "status" || action === "list") return locks.lockStatus(pack);
       if (action === "acquire") {
         return locks.acquire(pack, {
           repo: text(values, "repo"),
@@ -173,7 +173,7 @@ const commands: Record<string, Command> = {
           force: flag(values, "force"),
         });
       }
-      throw new Refusal(`lock cannot ${action ?? "do nothing"}`, "kk lock <acquire|release|status|gc>");
+      throw new Refusal(`lock cannot ${action ?? "do nothing"}`, "kk lock <acquire|release|status|list|gc>");
     },
   },
   verify: {
