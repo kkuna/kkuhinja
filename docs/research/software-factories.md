@@ -30,6 +30,8 @@ A system that takes work in, has agents build it in isolation, judges the result
 
 Useful for ideas, but not active: [OpenAI Symphony](https://github.com/openai/symphony) (28,787 stars, 0/12 weeks) and [StrongDM Attractor](https://github.com/strongdm/attractor) (1,403 stars, 0/12). [Warp](https://github.com/warpdotdev/warp) has 66,476 stars, but its repo is mainly the terminal client. Its public factory work is a [spec](https://github.com/warpdotdev/open-factory-spec), active in 2 of 12 weeks.
 
+[i247](https://github.com/maddevsio/i247) is too young and small for this table (since November 2026, 54 stars, active every week), but it is the closest in kind: a factory for one GitHub repo that runs inside T3 Code. It drives T3 from chats and timers and keeps its own state, where `kk` uses T3's workflows. `kk-deliver` borrows four of its ideas: an approval tied to the brief, a limit on returns before a person is asked, commits checked against what was approved, and a look at usage limits before starting.
+
 OpenHands, Paperclip, Multica and gstack are popular and active in the same area. Their loops were not traced, so they are neither ranked nor ruled out.
 
 ## Side by side
@@ -58,7 +60,7 @@ OpenHands, Paperclip, Multica and gstack are popular and active in the same area
 
 ## What is bad
 
-Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, and `kk receipt` now covers improvement 2.
+Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, `kk receipt` covers improvement 2, and `kk-deliver` covers improvement 3 up to the pull request.
 
 | # | Problem | Result today | Where |
 |---|---|---|---|

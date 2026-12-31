@@ -1,5 +1,6 @@
 // Runs kk as its own process, so a long check never holds up the T3 server.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as path from "node:path";
 
 // Filled in by `kk install-workflows`: the server may not have either on its PATH.
@@ -75,3 +76,13 @@ export const headsOf = async (repo: string, change: string): Promise<string[] | 
 };
 
 export const packArgs = (pack: string | undefined): string[] => (pack ? ["--pack", pack] : []);
+
+/** Who does a step, as T3 names its providers and models. Needed when the project has no default model. */
+export const Model = Schema.Struct({ instanceId: Schema.String, model: Schema.String });
+
+/** Names the text of a task's brief, so that a later change of what was asked is noticed. */
+export const briefId = (data: any): string | null =>
+  data.brief ? createHash("sha256").update(String(data.brief.text)).digest("hex").slice(0, 12) : null;
+
+/** Only a ticket has a brief to look up; any other task is a description. */
+export const isTicket = (task: string): boolean => /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(task);

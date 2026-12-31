@@ -53,8 +53,9 @@ export const installWorkflows = (options: { only?: string[]; force?: boolean } =
   const unknown = options.only?.find((id) => !ids.includes(id));
   if (unknown) throw new Refusal(`there is no workflow ${unknown}`, `choose from ${ids.join(", ")}`);
   const wanted = options.only?.length ? options.only.map((id) => `${id}.ts`) : names;
-  // The helper first: the server loads each workflow as soon as it appears.
-  const files = [path.join("kk-lib", "kk.ts"), ...wanted].map((name) => {
+  // The helpers first: the server loads each workflow as soon as it appears.
+  const helpers = fs.readdirSync(path.join(from, "kk-lib")).sort().map((name) => path.join("kk-lib", name));
+  const files = [...helpers, ...wanted].map((name) => {
     const body = fs
       .readFileSync(path.join(from, name), "utf8")
       .replace('"{{node}}"', () => JSON.stringify(process.execPath))

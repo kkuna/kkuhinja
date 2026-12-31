@@ -34,10 +34,10 @@ test("install-global replaces nothing and links nothing when one place is taken"
 test("install-workflows updates its own files and keeps edited ones", () => {
   const dir = path.join(home, ".t3/workflows");
   const written = (options = {}) => (installWorkflows(options).data as { written: string[] }).written;
-  assert.deepEqual(written({ only: ["kk-review"] }), ["kk-lib/kk.ts", "kk-review.ts"]);
+  assert.deepEqual(written({ only: ["kk-review"] }), ["kk-lib/build.ts", "kk-lib/kk.ts", "kk-lib/review.ts", "kk-lib/usage.ts", "kk-review.ts"]);
   assert.deepEqual(fs.readdirSync(dir).sort(), ["kk-lib", "kk-review.ts"]);
   assert.doesNotMatch(fs.readFileSync(path.join(dir, "kk-lib/kk.ts"), "utf8"), /\{\{/);
-  assert.deepEqual(written(), ["kk-drift.ts", "kk-implement.ts"]);
+  assert.deepEqual(written(), ["kk-deliver.ts", "kk-drift.ts", "kk-implement.ts"]);
   fs.appendFileSync(path.join(dir, "kk-review.ts"), "// mine\n");
   assert.deepEqual(written(), []);
   assert.match(fs.readFileSync(path.join(dir, "kk-review.ts"), "utf8"), /mine/);

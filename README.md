@@ -126,7 +126,8 @@ In a later file, `null` removes a check.
 ## T3 Code
 
 - `kk setup --wire-t3` prints the command that adds a pack and its repos as one T3 project. Add `--apply` to run it.
-- `kk install-workflows` copies three durable workflows into `~/.t3/workflows`. They need Workflows turned on under Settings, Labs. `kk` never changes T3's settings. The first two take a `model`, which they need when the T3 project has no default one.
+- `kk install-workflows` copies four durable workflows into `~/.t3/workflows`. They need Workflows turned on under Settings, Labs. `kk` never changes T3's settings. All but `kk-drift` take a `model`, which they need when the T3 project has no default one.
+  - `kk-deliver` takes one task from its brief to a commit or a pull request. It builds as `kk-implement` does, then has a fresh agent (`reviewer`, best on another model) review the files. Findings go back to the builder. Then it asks you, and commits or opens a pull request only if you say so. It never merges. It also asks you when a review has sent the work back three times or the checks keep failing. If the brief or the files changed after the review, the approval does not count. It does not start when T3 reads a subscription it needs as used up.
   - `kk-implement` builds one task in its own worktree, runs the real checks and sends failures back twice. It stops if nothing changed.
   - `kk-review` reviews one change against the pack and saves the verdict in the pack. An approval counts only if the change is named as a pull request, branch, commit or range, the reviewed commit matches it, and every acceptance criterion holds. Without a `change` it reviews the files in `worktree` as they are, so nothing needs a commit first, and the approval counts only if they stay the same meanwhile. It also says whether what it reviewed has a receipt.
   - `kk-drift` looks at every pack on weekday mornings and asks only when something new has drifted.
