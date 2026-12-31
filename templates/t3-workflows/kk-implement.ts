@@ -22,7 +22,7 @@ const Payload = Schema.Struct({
 });
 workflow(
   "kk-implement",
-  { version: 6, payload: Payload },
+  { version: 7, payload: Payload },
   Effect.fn(function* (payload) {
     yield* title(`${payload.repo}: ${payload.task}`);
     const options = { ...payload, models: modelsOf(payload.model, payload.fallback) };

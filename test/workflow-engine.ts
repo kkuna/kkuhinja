@@ -15,14 +15,14 @@ import { makeRepo, sandbox, sh, write } from "./helpers.ts";
 export const box = sandbox();
 export const api = path.join(box, "api");
 export const pack = path.join(box, "pack");
-export type AgentCall = { name: string; brief: string; project?: string; model?: unknown; thread?: unknown; workspace?: { type: string; baseRef?: string } };
+export type AgentCall = { name: string; brief: string; project?: string; model?: unknown; thread?: unknown; workspace?: { type: string; baseRef?: string; worktreePath?: string } };
 type Body = (payload: any, run: { id: string }) => Effect.Effect<any, any>;
 export const workflows = new Map<string, { payload: Schema.Codec<any>; body: Body }>();
 
 /** What the test plays: the agents, the person who answers, and what each was asked. */
 export const play = {
   calls: [] as AgentCall[],
-  /** An `Error` it returns is a failure of the agent. */
+  /** An `Error` it returns is a failed turn, worded as T3 does, unless its message is a whole reason already. */
   agent: ((): unknown => "") as (call: AgentCall) => unknown,
   answer: null as string | null,
   /** Used up before `answer` is. */
@@ -61,13 +61,19 @@ before(async () => {
       step: (name: string, { returns }: { returns: Schema.Codec<any> }, code: Effect.Effect<any, any>) =>
         Effect.suspend(() => (once(name), Effect.map(code, (value) => fit(returns, value)))),
       agent: Object.assign((name: string, options: Omit<AgentCall, "name"> & { returns?: Schema.Codec<any> }) =>
-        Effect.sync(() => ({ value: fit(options.returns, ask(name, options)), thread: { threadId: "thread-1" } })), {
+        Effect.suspend(() => {
+          const said = ask(name, options);
+          return said instanceof Error ? Effect.fail({ paused: said.message }) : Effect.succeed({ value: fit(options.returns, said), thread: { threadId: "thread-1" } });
+        }), {
         try: (name: string, options: Omit<AgentCall, "name"> & { returns?: Schema.Codec<any> }) =>
           Effect.sync(() => {
+            // T3 refuses these on a thread that is continued: it keeps how it started.
+            if (options.thread) assert.deepEqual(["project", "model", "title", "workspace"].filter((key) => key in options), []);
             const said = ask(name, options);
-            return said instanceof Error
-              ? { outcome: "failed", reason: said.message }
-              : { outcome: "done", value: fit(options.returns, said), thread: { threadId: `thread-of-${name}` } };
+            const thread = (options.thread as { threadId: string } | undefined) ?? { threadId: `thread-of-${name}` };
+            if (!(said instanceof Error)) return { outcome: "done", value: fit(options.returns, said), thread };
+            if (said.message.startsWith("the agent could not be started")) return { outcome: "failed", reason: said.message };
+            return { outcome: "failed", reason: said.message.startsWith("the agent") ? said.message : `the agent's turn was cut short: failed: ${said.message}`, thread };
           }),
       }),
       ask: (name: string, options: { title: string }) =>
@@ -94,7 +100,7 @@ before(async () => {
     },
   });
   // In place of the real one, which would tell about this machine.
-  write(box, { "bin/t3": `#!/bin/sh\ncat "${path.join(box, "limits.json")}"\n` });
+  write(box, { "bin/t3": `#!/bin/sh\n[ "$1" = thread ] && exec cat "${box}/$3.json"\ncat "${path.join(box, "limits.json")}"\n` });
   fs.chmodSync(path.join(box, "bin/t3"), 0o755);
   process.env.PATH = `${path.join(box, "bin")}${path.delimiter}${process.env.PATH}`;
   process.env.T3CODE_WORKFLOWS = path.join(box, "workflows");

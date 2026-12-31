@@ -20,6 +20,7 @@ interface AgentOptions<A> {
   readonly model?: { readonly instanceId: string; readonly model: string };
   readonly workspace?:
     | { readonly type: "root" }
+    | { readonly type: "existing_worktree"; readonly worktreePath: string }
     | { readonly type: "worktree"; readonly baseRef: string; readonly startFromOrigin?: boolean };
   readonly timeout?: string;
   readonly quiet?: string;
@@ -41,11 +42,11 @@ interface Tick {
 
 interface AgentCall {
   <A = string>(name: string, options: AgentOptions<A>): Fx<{ readonly value: A; readonly thread: AgentThread }>;
-  /** Gives a failure back as data, where the plain call pauses the run. */
+  /** Gives a failure back as data, where the plain call pauses the run. It has no thread when none was started. */
   try<A = string>(
     name: string,
     options: AgentOptions<A>,
-  ): Fx<{ readonly outcome: "done"; readonly value: A; readonly thread: AgentThread } | { readonly outcome: "failed"; readonly reason: string }>;
+  ): Fx<{ readonly outcome: "done"; readonly value: A; readonly thread: AgentThread } | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread }>;
 }
 
 interface T3Api {

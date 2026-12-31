@@ -13,7 +13,7 @@ export const deliver = async (tree: string, edit: (n: number, call: AgentCall) =
   write(pack, { "plans/D-1.md": BRIEF });
   let [edits, reviews] = [0, 0];
   play.agent = (call) => {
-    if (call.name.endsWith("-review")) return review(++reviews);
+    if (call.name.includes("-review")) return review(++reviews);
     if (call.name.endsWith("-deliver")) {
       const head = commit(tree, "delivered");
       if (!call.brief.includes("open a pull request")) return { commit: head, pullRequest: null };
@@ -25,4 +25,6 @@ export const deliver = async (tree: string, edit: (n: number, call: AgentCall) =
   };
   return start("kk-deliver", { repo: "api", task, folder: api, model, reviewer });
 };
+/** Each call, with who was started for it. */
+export const who = () => play.calls.map((call) => [call.name, (call.model as typeof model | undefined)?.instanceId ?? "same thread"]);
 export const steps = () => play.calls.map((call) => call.name);

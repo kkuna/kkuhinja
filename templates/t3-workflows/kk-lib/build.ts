@@ -1,7 +1,7 @@
 // The building half of kk-implement and kk-deliver: brief an agent from the pack, check its work with
 // the repo's real commands, and send failures back to it.
 import { realpathSync } from "node:fs";
-import { goOn, type Models, start as startAgent, type Who } from "./agents.ts";
+import { goOn, type Models, placeOf, start as startAgent, type Who } from "./agents.ts";
 import { briefId, isTicket, kk, packArgs } from "./kk.ts";
 
 const { step } = T3;
@@ -45,6 +45,8 @@ export interface Work {
   readonly value: typeof Built.Type;
   readonly thread: Thread;
   readonly who: Who | null;
+  /** Everyone who had a hand in it. */
+  readonly by: Models;
 }
 
 const FIXES = 2;
@@ -61,61 +63,91 @@ export const prepare = ({ repo, task, folder, pack }: Omit<BuildOptions, "models
     })),
   );
 
-export const implement = ({ repo, task, folder, models }: BuildOptions, start: typeof Start.Type) =>
-  startAgent<typeof Built.Type>("implement", models, (who) => ({
-    project: folder,
-    title: `${repo}: ${task}`,
+/** What an agent is told that takes over another one's worktree. */
+const takenOver = ({ repo, task }: BuildOptions, start: typeof Start.Type, path: string, more: string, asked: string): string =>
+  [
+    `Another agent worked on this in the ${repo} repo and cannot go on: ${task}`,
+    `Its work is in the worktree ${path}, where you are now. Edit only there. ${more}`,
+    "",
+    asked,
+    "",
+    "What the project's pack says about this repo. Paths in it may name the main checkout; edit only your worktree.",
+    "",
+    start.briefing,
+  ].join("\n");
+
+const HOW = [
+  "Make the smallest change that does it, with a test for each acceptance criterion and for the riskiest failure.",
+  "Leave the change uncommitted. Do not push, open a pull request or change a ticket.",
+  "Return the absolute path of the worktree's root, a summary, and the risks a reviewer should look at.",
+].join("\n");
+
+export const implement = (options: BuildOptions, start: typeof Start.Type) => {
+  const { repo, task, folder, models } = options;
+  const common = { project: folder, title: `${repo}: ${task}`, timeout: "3 hours", returns: Built };
+  const afresh = (who: { readonly model?: Who }) => ({
+    ...common,
     ...who,
     workspace: start.base
-      ? { type: "worktree", baseRef: start.base, startFromOrigin: true }
-      : { type: "worktree", baseRef: "HEAD" },
-    timeout: "3 hours",
-    returns: Built,
+      ? { type: "worktree" as const, baseRef: start.base, startFromOrigin: true }
+      : { type: "worktree" as const, baseRef: "HEAD" },
     brief: [
       `Implement this in the ${repo} repo, in the worktree you are in: ${task}`,
-      "Make the smallest change that does it, with a test for each acceptance criterion and for the riskiest failure.",
-      "Leave the change uncommitted. Do not push, open a pull request or change a ticket.",
-      "Return the absolute path of the worktree's root, a summary, and the risks a reviewer should look at.",
+      HOW,
       "",
       "What the project's pack says about this repo. Paths in it may name the main checkout; edit only your worktree.",
       "",
       start.briefing,
     ].join("\n"),
-  }));
+  });
+  return startAgent<typeof Built.Type>("implement", models, afresh, (who, left, name) =>
+    Effect.gen(function* () {
+      const path = left ? yield* placeOf(`${name}-place`, left) : null;
+      if (path === null) return afresh(who);
+      return {
+        ...common,
+        ...who,
+        workspace: { type: "existing_worktree" as const, worktreePath: path },
+        brief: takenOver(options, start, path, "It was cut off halfway, so read what it changed first: some of it may be unfinished.", `Finish it.\n${HOW}`),
+      };
+    }),
+  );
+};
 
 /** Goes on with the work where it is, with another model if the builder's has run out. */
 export const carryOn = <A>(
   name: string,
-  { repo, task, folder, models }: BuildOptions,
+  options: BuildOptions,
   start: typeof Start.Type,
   work: Work,
   path: string,
-  options: { readonly timeout: string; readonly returns: Codec<A>; readonly brief: string },
+  asked: { readonly timeout: string; readonly returns: Codec<A>; readonly brief: string },
 ) =>
-  goOn<A>(name, work, models, options, (who) => ({
-    ...options,
+  goOn<A>(name, work, options.models, asked, (who) => ({
+    ...asked,
     ...who,
-    project: folder,
-    title: `${repo}: ${task} (taken over)`,
-    brief: [
-      `Another agent worked on this in the ${repo} repo and cannot go on: ${task}`,
-      `Its work is in the worktree ${path}, uncommitted. Read it first, and edit only there. The last thing it said: ${work.value.summary}`,
-      "",
-      options.brief,
-      "",
-      "What the project's pack says about this repo:",
-      "",
-      start.briefing,
-    ].join("\n"),
+    project: options.folder,
+    title: `${options.repo}: ${options.task} (taken over)`,
+    workspace: { type: "existing_worktree", worktreePath: path },
+    brief: takenOver(
+      options,
+      start,
+      path,
+      `It may have begun on what is asked below, so look at the files, the last commits and any pull request first, and do nothing twice. What it said when it was last done: ${work.value.summary}`,
+      asked.brief,
+    ),
   }));
 
 /** Sends the builder back to its own work, in the worktree it already has. */
 export const rework = (name: string, options: BuildOptions, start: typeof Start.Type, work: Work, path: string, why: string) =>
-  carryOn<typeof Built.Type>(name, options, start, work, path, {
-    timeout: "2 hours",
-    returns: Built,
-    brief: `${why}\n\nWork in the same worktree (${path}) and leave the change uncommitted, then return its path, a summary and the risks again.`,
-  });
+  Effect.map(
+    carryOn<typeof Built.Type>(name, options, start, work, path, {
+      timeout: "2 hours",
+      returns: Built,
+      brief: `${why}\n\nWork in the same worktree (${path}) and leave the change uncommitted, then return its path, a summary and the risks again.`,
+    }),
+    (done): Work => ({ ...done, by: [...work.by, ...done.by.filter((who) => !work.by.some((other) => other?.instanceId === who?.instanceId && other?.model === who?.model))] }),
+  );
 
 export type Settled =
   | { readonly ok: true; readonly work: Work; readonly checked: typeof Checked.Type }

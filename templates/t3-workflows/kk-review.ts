@@ -26,7 +26,7 @@ const Payload = Schema.Struct({
 });
 workflow(
   "kk-review",
-  { version: 7, payload: Payload },
+  { version: 8, payload: Payload },
   Effect.fn(function* (payload, run) {
     yield* title(`Review ${payload.repo}: ${payload.change ?? "files on disk"}`);
     const { findings, questions: _questions, ...result } = yield* review({ ...payload, models: modelsOf(payload.model, payload.fallback) }, run.id);

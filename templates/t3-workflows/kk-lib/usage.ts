@@ -6,11 +6,12 @@ import * as path from "node:path";
 /** Below this, an agent would likely stop halfway. */
 const LEAST_PERCENT = 3;
 
-const limits = (): Promise<any> =>
+/** What the t3 command answers, null when it cannot be read. */
+export const t3 = (args: readonly string[]): Promise<any> =>
   new Promise((resolve) => {
     // The server may not have t3 on its PATH.
     const PATH = [process.env.PATH, path.join(homedir(), ".local", "bin"), path.join(homedir(), ".t3", "bin")].filter(Boolean).join(path.delimiter);
-    execFile("t3", ["usage", "limits"], { env: { ...process.env, PATH }, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (_error, stdout) => {
+    execFile("t3", args, { env: { ...process.env, PATH }, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (_error, stdout) => {
       try {
         resolve(JSON.parse(stdout));
       } catch {
@@ -22,7 +23,7 @@ const limits = (): Promise<any> =>
 /** What is used up, and why. What cannot be read is not held against anyone: the run would show it. */
 export const usedUp = async (instances: readonly string[]): Promise<{ instance: string; why: string }[]> => {
   if (instances.length === 0) return [];
-  const accounts: any[] = (await limits())?.accounts ?? [];
+  const accounts: any[] = (await t3(["usage", "limits"]))?.accounts ?? [];
   return [...new Set(instances)].flatMap((instance) => {
     const empty = accounts
       .filter((account) => String(account.id).split(":").at(-1) === instance)

@@ -3,7 +3,7 @@
 import { realpathSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { type Models, start as startAgent } from "./agents.ts";
+import { type Models, namesOf, start as startAgent } from "./agents.ts";
 import { briefId, commitOf, headsOf, kk, packArgs } from "./kk.ts";
 
 const { step, stop } = T3;
@@ -233,5 +233,5 @@ export const review = Effect.fn(function* (options: ReviewOptions, runId: string
       catch: (cause) => new Error(`could not write the review: ${String(cause)}`),
     }),
   );
-  return { verdict, refused, head: reviewed, tree: identity.length > 0 ? null : checked.tree, brief: start.brief, checks: { passed: checked.verified, warnings: checked.warnings }, findings: found.value.findings, questions: found.value.questions, by: found.who?.model ?? "the project's default model", file };
+  return { verdict, refused, head: reviewed, tree: identity.length > 0 ? null : checked.tree, brief: start.brief, checks: { passed: checked.verified, warnings: checked.warnings }, findings: found.value.findings, questions: found.value.questions, by: namesOf([found.who]), file };
 });

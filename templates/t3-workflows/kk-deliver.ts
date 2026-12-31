@@ -3,7 +3,7 @@
 // is committed or pushed before they say so, and nothing is ever merged.
 //
 //   t3 workflow start kk-deliver --key <task> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","model":{"instanceId":"<provider>","model":"<model>"},"reviewer":{"instanceId":"<provider>","model":"<model>"}}'
-import { available, type Models, modelsOf, reviewersOf, type Who } from "./kk-lib/agents.ts";
+import { available, type Models, modelsOf, namesOf, reviewersOf } from "./kk-lib/agents.ts";
 import { carryOn, implement, prepare, rework, type Settled, settle, type Work } from "./kk-lib/build.ts";
 import { briefId, commitOf, headsOf, isTicket, kk, Model, packArgs } from "./kk-lib/kk.ts";
 import { review } from "./kk-lib/review.ts";
@@ -18,7 +18,7 @@ const Payload = Schema.Struct({
   folder: Schema.String,
   pack: Schema.optional(Schema.String),
   model: Schema.optional(Model),
-  /** Reviews the work. Default: the first model that is not the builder's, if there is one. */
+  /** Reviews the work. Default: the first model that did not build it, if there is one. With a `fallback`, also when this one built it. */
   reviewer: Schema.optional(Model),
   /** Who takes over, in order, when a subscription runs out. */
   fallback: Schema.optional(Schema.Array(Model)),
@@ -35,17 +35,17 @@ const AGAIN = "Another round";
 
 workflow(
   "kk-deliver",
-  { version: 1, payload: Payload },
+  { version: 2, payload: Payload },
   Effect.fn(function* (payload, run) {
     const { repo, task, folder, pack, model } = payload;
     const models = modelsOf(model, payload.fallback);
     const options = { ...payload, models };
     // A named reviewer is only replaced by someone who was named as well.
-    const reviewers = (builder: Who | null): Models =>
-      payload.reviewer && !payload.fallback ? [payload.reviewer] : reviewersOf(payload.reviewer, models, builder);
+    const reviewers = (builders: Models): Models =>
+      payload.reviewer && !payload.fallback?.length ? [payload.reviewer] : reviewersOf(payload.reviewer, models, builders);
     yield* title(`Deliver ${repo}: ${task}`);
     // Without anyone to build or to review there is no point in starting.
-    for (const [name, who] of [["limits", models], ["reviewer-limits", reviewers(model ?? null)]] as const) {
+    for (const [name, who] of [["limits", models], ["reviewer-limits", reviewers([model ?? null])]] as const) {
       const left = yield* available(name, who);
       if (left.models.length === 0) return yield* stop(`not started: ${left.why.join("; ")}`);
     }
@@ -67,7 +67,7 @@ workflow(
         stuck = settled.why;
       } else {
         const found = yield* review(
-          { repo, folder, worktree: place, pack, models: reviewers(work.who), ...(isTicket(task) ? { task } : { asked: task }) },
+          { repo, folder, worktree: place, pack, models: reviewers(work.by), ...(isTicket(task) ? { task } : { asked: task }) },
           run.id,
           label,
         );
@@ -80,7 +80,7 @@ workflow(
           const answer = yield* ask(`${label}approve`, {
             title: `${repo}: ${task} is built, checked and reviewed. What now?`,
             choices: [PULL_REQUEST, COMMIT, BACK, LEAVE],
-            data: { summary: work.value.summary, risks: work.value.risks, worktree: place, builtBy: work.who?.model ?? "the project's default model", reviewedBy: found.by, warnings: found.checks.warnings, notes: points, review: found.file },
+            data: { summary: work.value.summary, risks: work.value.risks, worktree: place, builtBy: namesOf(work.by), reviewedBy: found.by, warnings: found.checks.warnings, notes: points, review: found.file },
             timeout: "7 days",
           });
           if (Option.isNone(answer) || answer.value.choice === LEAVE) return yield* stop(`approved by review, left uncommitted in ${place}`);

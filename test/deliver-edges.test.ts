@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { PR, approved, blocking, BRIEF, model, reviewer, deliver, steps } from "./deliver-play.ts";
-import { commit, write } from "./helpers.ts";
-import { api, box, built, pack, play, start, worktree } from "./workflow-engine.ts";
+import { PR, approved, BRIEF, model, reviewer, deliver, steps } from "./deliver-play.ts";
+import { commit, sh, write } from "./helpers.ts";
+import { api, box, pack, play, start, worktree } from "./workflow-engine.ts";
 
 test("deliver asks when the checks keep failing or nothing was done", async () => {
   const tree = worktree("failing");
@@ -52,6 +52,15 @@ test("deliver notices a commit on top of the approved one", async () => {
   play.answers = [PR];
   assert.match((await start("kk-deliver", { repo: "api", task: "D-1", folder: api, model, reviewer })).stop, /is what was approved, but [0-9a-f]{40} came after it\. Look at https/);
 
+  // The commit and the branch are right, but the pull request shows something else.
+  play.agent = (call) => {
+    const said = usual(call);
+    if (call.name.endsWith("-deliver")) sh(tree, "push", "-qf", "origin", "HEAD~1:refs/pull/1/head");
+    return said;
+  };
+  play.answers = [PR];
+  assert.match((await start("kk-deliver", { repo: "api", task: "D-1", folder: api, model, reviewer })).stop, /is what was approved, but [0-9a-f]{40} came after it\. Look at https/);
+
   play.agent = (call) => (call.name.endsWith("-deliver") ? { ...(usual(call) as object), pullRequest: "https://example.test/somewhere" } : usual(call));
   play.answers = [PR];
   assert.equal((await start("kk-deliver", { repo: "api", task: "D-1", folder: api, model, reviewer })).pullRequestChecked, false, "an address nobody can look up");
@@ -79,50 +88,4 @@ test("deliver does not start on a subscription that is used up", async () => {
     write(box, { "limits.json": fine });
     assert.match((await run()).stop, /left uncommitted/);
   }
-});
-
-test("another model takes over when a subscription runs out, and the reviewer stays a different one", async () => {
-  const tree = worktree("fallback");
-  const spare = { instanceId: "spare", model: "s" };
-  const run = (more: object) => start("kk-deliver", { repo: "api", task: "Do it", folder: api, model, fallback: [spare], ...more });
-  const out = new Error("You've hit your usage limit. Try again later.");
-  let edits = 0;
-  const work = () => (write(tree, { "a.py": `fallback ${++edits}\n` }), built(tree));
-  const who = () => play.calls.map((call) => [call.name, (call.model as typeof model | undefined)?.instanceId ?? "same thread"]);
-
-  // Runs out at the start: the spare one builds, and the first one, which cannot, reviews last.
-  play.agent = (call) => (call.model === undefined || (call.model as typeof model).instanceId === "builder" ? out : call.name.includes("review") ? approved : work());
-  play.answers = ["Leave it"];
-  assert.match((await run({})).stop, /left uncommitted/);
-  assert.deepEqual(who(), [["implement", "builder"], ["implement-model-2", "spare"], ["round-1-review", "builder"], ["round-1-review-model-2", "spare"]]);
-
-  // Runs out later: a new agent goes on in the same worktree, and is told what there is.
-  play.calls = [];
-  play.answers = ["Leave it"];
-  play.agent = (call) => {
-    if (call.name.endsWith("-review")) return call.name.startsWith("round-1") ? { ...approved, verdict: "request changes", findings: [blocking] } : approved;
-    return call.name === "round-1-rework" ? out : work();
-  };
-  assert.match((await run({})).stop, /left uncommitted/);
-  assert.deepEqual(who(), [["implement", "builder"], ["round-1-review", "spare"], ["round-1-rework", "same thread"], ["round-1-rework-handover", "spare"], ["round-2-review", "builder"]]);
-  const handover = play.calls[3]!.brief;
-  assert.ok(handover.includes(tree) && handover.includes("Do it") && /Wrong sum/.test(handover) && /B-01 Rule/.test(handover));
-  assert.equal(play.calls[3]!.project, api);
-
-  // T3 already knows: nobody is started in vain.
-  write(box, { "limits.json": { accounts: [{ id: "env:builder", limits: { windows: [{ label: "Weekly", remainingPercent: 1, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] } }] } });
-  play.calls = [];
-  play.answers = ["Leave it"];
-  play.agent = (call) => (call.name.endsWith("-review") ? approved : work());
-  await run({ reviewer });
-  assert.deepEqual(who(), [["implement", "spare"], ["round-1-review", "reader"]]);
-  write(box, { "limits.json": "{}" });
-
-  // Any other failure is not a reason to switch. The second try pauses the run if it fails too.
-  play.calls = [];
-  play.answers = ["Leave it"];
-  let first = true;
-  play.agent = (call) => (call.name === "implement" && first ? ((first = false), new Error("the agent crashed")) : call.name.endsWith("-review") ? approved : work());
-  await run({});
-  assert.deepEqual(who().slice(0, 2), [["implement", "builder"], ["implement-again", "builder"]]);
 });
