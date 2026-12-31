@@ -54,17 +54,24 @@ export const commitOf = async (repo: string, name: string): Promise<string | nul
  */
 export const headsOf = async (repo: string, change: string): Promise<string[] | null> => {
   const text = change.trim();
-  const number = /^[#!]?(\d{1,6})$/.exec(text)?.[1] ?? /\b(?:pull request|merge request|pr|mr)\s*[#!]?(\d{1,6})\b/i.exec(text)?.[1] ?? /\/(?:pull|merge_requests)\/(\d+)\b/.exec(text)?.[1];
-  if (number) {
+  const pull = async (number: string): Promise<string[] | null> => {
     const listed = await git(repo, ["ls-remote", "origin", `refs/pull/${number}/head`, `refs/merge-requests/${number}/head`]);
     return listed ? listed.split("\n").map((line) => line.split("\t")[0]!) : null;
-  }
+  };
+  const exact = /^[#!]?(\d{1,6})$/.exec(text)?.[1] ?? /^https?:\/\/\S+\/(?:pull|merge_requests)\/(\d+)(?:[/?#]\S*)?$/.exec(text)?.[1];
+  if (exact) return pull(exact);
   const name = text.replace(/^(?:branch|commit|range)\s+/i, "");
-  if (/\s/.test(name)) return [];
+  if (/\s/.test(name)) {
+    // Not next to a character a branch name could have: `pr41-fix` is a branch.
+    const numbers = new Set([...name.matchAll(/(?<![\w./-])(?:pull request|merge request|pr|mr)\s*[#!]?(\d{1,6})(?![\w/-]|\.\w)/gi)].map((match) => match[1]!));
+    return numbers.size === 1 ? pull([...numbers][0]!) : [];
+  }
   const range = /^.*?\.{2,3}(.*)$/.exec(name);
   const head = range ? range[1] || "HEAD" : name;
   const found = await Promise.all([commitOf(repo, head), commitOf(repo, `origin/${head}`)]);
-  return [...new Set(found.filter((commit) => commit !== null))];
+  const commits = [...new Set(found.filter((commit) => commit !== null))];
+  const short = /^(?:pr|mr)[#!]?(\d{1,6})$/i.exec(name)?.[1];
+  return commits.length === 0 && short ? pull(short) : commits;
 };
 
 export const packArgs = (pack: string | undefined): string[] => (pack ? ["--pack", pack] : []);

@@ -211,6 +211,13 @@ export const editedFiles = async (repo: string): Promise<string[] | null> => {
   return edited.ok ? edited.out.split("\0").filter(Boolean) : null;
 };
 
+/** Files git ignores, a wholly ignored folder as one entry that ends in a slash. */
+export const ignoredFiles = async (repo: string): Promise<string[]> => {
+  const listed = await git(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 30_000);
+  if (!listed.ok) throw new Error(`git ls-files failed in ${repo}: ${listed.err}`);
+  return listed.out.split("\0").filter(Boolean);
+};
+
 export const sha256File = (file: string): string | null => {
   try {
     return createHash("sha256").update(fs.readFileSync(file)).digest("hex");

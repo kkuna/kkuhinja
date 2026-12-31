@@ -130,10 +130,21 @@ test("a change that edits its own checks is named", async () => {
   const wanted = [{ repo: "api", files: ["app/check.sh", "tests/test_a.py", "tests/test_b.py"] }];
   const result = await run(checks, {}, { subdir: "app" });
   assert.deepEqual([result.verdict, judges(result)], ["PASS", wanted]);
-  assert.match(result.text, /WARN this change edits what checks it[^\n]*app\/check\.sh/);
+  assert.match(result.text, /WARN what checks this change is not as it was[^\n]*app\/check\.sh/);
   assert.match(result.text, /1 warned/);
   commit(at("api"), "weaker");
   assert.deepEqual(judges(await run(checks, {}, { subdir: "app" })), wanted, "committed too");
+});
+
+test("settings under another name, or ignored by git, are named too", async () => {
+  write(at("api"), {
+    ".git/info/exclude": "conftest.py\nrun.sh\n.env\nnode_modules\nnotes.txt\n",
+    "GNUmakefile": "", ".ruff.toml": "", "conftest.py": "", "run.sh": "true\n", ".env": "", "notes.txt": "", "node_modules/x/package.json": "{}",
+  });
+  const result = await run({ test: ". ./.env; sh run.sh" });
+  assert.deepEqual((result.data as { judges: unknown }).judges, [
+    { repo: "api", files: [".ruff.toml", "GNUmakefile", "conftest.py (ignored by git)", "run.sh (ignored by git)"] },
+  ]);
 });
 
 test("a contract that could not be checked is in the data too", async () => {

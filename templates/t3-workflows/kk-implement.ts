@@ -16,7 +16,7 @@ const Payload = Schema.Struct({
   folder: Schema.String,
   pack: Schema.optional(Schema.String),
 });
-const Start = Schema.Struct({ briefing: Schema.String, base: Schema.NullOr(Schema.String) });
+const Start = Schema.Struct({ briefing: Schema.String, base: Schema.NullOr(Schema.String), head: Schema.String });
 const Built = Schema.Struct({
   worktree: Schema.String,
   summary: Schema.String,
@@ -36,7 +36,7 @@ const FIXES = 2;
 
 workflow(
   "kk-implement",
-  { version: 2, payload: Payload },
+  { version: 3, payload: Payload },
   Effect.fn(function* (payload) {
     const { repo, task, folder, pack } = payload;
     yield* title(`${repo}: ${task}`);
@@ -47,6 +47,7 @@ workflow(
       kk(folder, ["preflight", ticket ? task : repo, "--repo", repo, ...packArgs(pack)], (data) => ({
         briefing: String(data.text),
         base: (data.repos[0]?.status?.defaultRef ?? null) as string | null,
+        head: String(data.repos[0]?.status?.head ?? ""),
       })),
     );
 
@@ -83,6 +84,10 @@ workflow(
           if (path === realpathSync(folder)) throw new Error("the agent worked in the main checkout, not in a worktree");
           // The first worktree still holds the failure, and nobody would look there again.
           if (home !== null && path !== home) throw new Error(`the fix was made in ${path}, but the work is in ${home}`);
+          // Without a default branch kk compares with HEAD, and would not see what was committed.
+          if (start.base === null && !(start.head && String(data.revisions[0].head).startsWith(start.head))) {
+            throw new Error(`HEAD moved in ${path}, and without a remote kk cannot see what was committed`);
+          }
           return {
             verdict: String(data.verdict),
             path,

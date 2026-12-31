@@ -152,6 +152,21 @@ test("implement stops when it cannot tell what changed", async () => {
   assert.match((await start("kk-implement", { repo: "api", task: "x", folder: api })).stop, /cannot tell what changed/);
 });
 
+test("without a remote, implement does not pass over what was committed", async () => {
+  const solo = makeRepo(path.join(box, "solo"), { "a.py": "one\n" });
+  const own = path.join(box, "solo-pack");
+  write(own, { "workspace.json": { id: "solo", repos: { solo: { path: "../solo", verify: { test: "true" } } } } });
+  await register(own);
+  const tree = path.join(box, "solo-tree");
+  sh(solo, "worktree", "add", "-q", "-b", "work", tree);
+  write(tree, { "a.py": "two\n" });
+  agent = () => built(tree);
+  assert.equal((await start("kk-implement", { repo: "solo", task: "x", folder: solo })).summary, "done");
+  commit(tree, "hidden");
+  write(tree, { "a.py": "three\n" });
+  await assert.rejects(start("kk-implement", { repo: "solo", task: "x", folder: solo }), /HEAD moved/);
+});
+
 test("implement does not accept a fix made in another worktree", async () => {
   const [first, second] = [worktree("first"), worktree("second")];
   write(first, { broken: "" });
@@ -200,6 +215,14 @@ test("an approval counts only for a known commit with every criterion held", asy
   }
   assert.match((await review({}, "PR 40")).refused.join(), /not found on origin/);
   sh(`${api}.origin`, "update-ref", "refs/pull/41/head", main);
+  sh(api, "branch", "pr41-fix", head);
+  sh(api, "branch", "pr41", head);
+  for (const branch of ["pr41-fix", "branch pr41-fix", "pr41"]) {
+    assert.equal((await review({}, branch)).verdict, "approve", branch);
+    assert.match((await review({ head: main }, branch)).refused.join(), /but the change is at/, branch);
+  }
+  assert.match((await review({ head: main }, "PR 41 or PR 40")).refused.join(), /names no commit/);
+  assert.match((await review({ head: main }, "the one after pr41-fix there")).refused.join(), /names no commit/);
   assert.equal((await review({}, "pull request 41")).verdict, "needs discussion");
   assert.equal((await review({ head: main }, "PR #41")).verdict, "approve");
   assert.equal((await review({ head: main }, "look at pull request 41 please")).verdict, "approve");
