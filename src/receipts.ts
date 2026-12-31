@@ -18,16 +18,20 @@ const must = async (repo: string, args: string[]): Promise<string> => {
 };
 
 /** Files git was told not to look at (assume-unchanged, skip-worktree), so status is silent on them. */
-const unwatched = async (repo: string): Promise<string[]> =>
-  (await must(repo, ["ls-files", "-v", "-z"]))
-    .split("\0")
-    // A sparse checkout leaves files out on purpose; those are as they are in HEAD.
-    .filter((line) => /^[a-z] /.test(line) || (/^S /.test(line) && fs.lstatSync(path.join(repo, line.slice(2)), { throwIfNoEntry: false })))
+export const unwatched = async (repo: string): Promise<string[]> => {
+  const flagged = (await must(repo, ["ls-files", "-v", "-z"])).split("\0").filter((line) => /^[a-zS] /.test(line));
+  if (flagged.length === 0) return [];
+  // A sparse checkout leaves files out on purpose; those are as they are in HEAD.
+  const sparse = (await git(repo, ["config", "--type=bool", "core.sparseCheckout"])).out === "true";
+  return flagged
+    .filter((line) => !sparse || !/^S/i.test(line) || fs.lstatSync(path.join(repo, line.slice(2)), { throwIfNoEntry: false }))
     .map((line) => line.slice(2));
+};
 
 /**
  * The files of a repo that lies in this one without belonging to it. Read here rather than by git,
- * which would run the filters that repo's own config names.
+ * which would run the filters that repo's own config names. Installed dependencies are left out, as
+ * they are everywhere.
  */
 const strangerIn = async (root: string): Promise<string> => {
   const hash = createHash("sha256").update((await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).out);
@@ -37,6 +41,7 @@ const strangerIn = async (root: string): Promise<string> => {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else {
+        if (entry.isFile() && sha256File(full) === null) throw new Error(`cannot read ${full}`);
         const held = entry.isSymbolicLink() ? fs.readlinkSync(full) : entry.isFile() ? sha256File(full) : null;
         hash.update(`${path.relative(root, full)}\0${fs.lstatSync(full).mode}\0${held}\0`);
       }

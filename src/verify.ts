@@ -5,7 +5,7 @@ import { checkAllParity, checkPins, describePin } from "./contracts.ts";
 import { type Changed, changedFiles, changes, cleanEnv, editedFiles, git, ignoredFiles, repoStatus, sha256File } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
 import { readTarget, type Target } from "./preflight.ts";
-import { baseOf, fingerprint, saveReceipts, type Receipt } from "./receipts.ts";
+import { baseOf, fingerprint, saveReceipts, type Receipt, unwatched } from "./receipts.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
 import { isRecord, matchesAny, plural, readText, Refusal, resolveInside, shellQuote, stripAnsi, tilde, visible } from "./util.ts";
 
@@ -208,7 +208,7 @@ const DEPENDENCIES = /(^|\/)(node_modules|\.?venv|vendor)\//;
  * The edited files that decide what a pass means: tests, CI, tool settings, and any file a check
  * names.
  */
-const judgesAmong = (edited: string[], touched: string[], ignored: string[], repo: Repo, checks: Check[]): string[] => {
+const judgesAmong = (edited: string[], touched: string[], ignored: string[], silent: string[], repo: Repo, checks: Check[]): string[] => {
   const named = new Set(
     checks
       .flatMap((check) => [...check.run.split(/[\s'"`=;|&()<>]+/), check.expect_stdout_file ?? ""])
@@ -224,7 +224,10 @@ const judgesAmong = (edited: string[], touched: string[], ignored: string[], rep
   const seen = [...new Set([...edited, ...touched])]
     .filter((file) => named.has(file) || matches(SETTINGS, file) || (matches(TESTS, file) && edited.includes(file)))
     .sort();
-  return [...seen, ...hidden.sort()];
+  const unseen = silent
+    .filter((file) => !seen.includes(file) && (named.has(file) || matches(SETTINGS, file) || matches(TESTS, file)))
+    .map((file) => `${file} (git was told not to watch it)`);
+  return [...seen, ...hidden.sort(), ...unseen.sort()];
 };
 
 /** What changed can only hold up a repo with a check that asks. */
@@ -403,11 +406,11 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
           if (asks || !(error instanceof Refusal)) throw error;
           return null;
         });
-        const [edited, ignored] = await Promise.all([editedFiles(repo.path), ignoredFiles(repo.path)]);
+        const [edited, ignored, silent] = await Promise.all([editedFiles(repo.path), ignoredFiles(repo.path), unwatched(repo.path)]);
         const before = await snapshot(repo);
         // Named before the checks run: what they change was not what they checked.
         const [tree, base] = await Promise.all([fingerprint(repo.path).catch((error: Error) => error), asksAtAll(repo) ? baseOf(repo.path) : null]);
-        return [repo.id, { checks, asks, changed, edited, ignored, before, tree, base }] as const;
+        return [repo.id, { checks, asks, changed, edited, ignored, silent, before, tree, base }] as const;
       }),
     ),
   );
@@ -434,7 +437,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       say(`  ${result.state.toUpperCase()} ${result.name}${result.detail ? `: ${result.detail}` : ""}${result.seconds >= 1 ? ` (${result.seconds}s)` : ""}`);
       for (const line of result.digest) say(`    | ${line}`);
     }
-    const files = judgesAmong(edited ?? [], plan.changed?.touched ?? [], plan.ignored, repo, checks);
+    const files = judgesAmong(edited ?? [], plan.changed?.touched ?? [], plan.ignored, plan.silent, repo, checks);
     if (edited === null) {
       judges.push({ repo: repo.id, files: null });
       say("  WARN cannot tell whether this change edits its own checks: there is no shared history to compare with");

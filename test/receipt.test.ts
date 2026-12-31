@@ -172,7 +172,12 @@ test("edits git was told to ignore are seen", async () => {
   }
   sh(at("api"), "update-index", "--skip-worktree", "b.py");
   fs.rmSync(at("api/b.py"));
+  assert.equal((await ask()).code, 1, "gone, and nobody said why");
+  sh(at("api"), "config", "core.sparseCheckout", "true");
   assert.equal((await ask()).code, 0, "a sparse checkout");
+  await setup({ test: "sh run.sh" });
+  sh(at("api"), "update-index", "--assume-unchanged", "run.sh");
+  assert.match((await check()).text, /WARN what checks this[^\n]*run\.sh \(git was told not to watch it\)/);
 });
 
 test("a repo lying in the checkout is read without running what its config names", async () => {
