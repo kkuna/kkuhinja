@@ -140,8 +140,8 @@ workflow(
               const other = [last.branch, ...(pullRequest ? (last.request ?? []) : [])].find((id) => !id?.startsWith(commit));
               if (other !== undefined) return yield* stop(`${commit} is what was approved, but ${other} came after it${pullRequest ? `. Look at ${pullRequest} before you merge` : ""}`);
               if (wanted && !pullRequest) return yield* stop(`committed as ${commit} in ${place}, but no pull request was opened`);
-              // Not every host lets git ask for a pull request.
-              return { commit, pullRequest, pullRequestChecked: pullRequest !== null && last.request !== null, worktree: place, review: found.file, rounds: round };
+              // Not every host lets git ask for a pull request, and not every address is one.
+              return { commit, pullRequest, pullRequestChecked: pullRequest !== null && (last.request?.length ?? 0) > 0, worktree: place, review: found.file, rounds: round };
             }
           }
         } else {

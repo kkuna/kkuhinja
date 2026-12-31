@@ -51,6 +51,10 @@ test("deliver notices a commit on top of the approved one", async () => {
   };
   play.answers = [PR];
   assert.match((await start("kk-deliver", { repo: "api", task: "D-1", folder: api, model, reviewer })).stop, /is what was approved, but [0-9a-f]{40} came after it\. Look at https/);
+
+  play.agent = (call) => (call.name.endsWith("-deliver") ? { ...(usual(call) as object), pullRequest: "https://example.test/somewhere" } : usual(call));
+  play.answers = [PR];
+  assert.equal((await start("kk-deliver", { repo: "api", task: "D-1", folder: api, model, reviewer })).pullRequestChecked, false, "an address nobody can look up");
 });
 
 test("a person can send approved work back, and a plain description is given to the reviewer", async () => {

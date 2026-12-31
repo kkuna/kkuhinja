@@ -9,6 +9,7 @@ test("deliver builds, checks, reviews, asks, and then commits exactly what was a
   const tree = worktree("deliver");
   play.answers = [PR];
   const result = await deliver(tree, () => write(tree, { "a.py": "delivered\n", "new.py": "x\n" }));
+  assert.equal(result.pullRequestChecked, true);
   assert.deepEqual([result.pullRequest, result.commit, result.rounds], ["https://example.test/pull/1", sh(tree, "rev-parse", "HEAD"), 1]);
   assert.deepEqual(steps(), ["implement", "round-1-review", "round-1-deliver"]);
   assert.deepEqual(play.calls.map((call) => call.model), [model, reviewer, undefined]);
