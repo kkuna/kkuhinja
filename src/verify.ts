@@ -199,6 +199,9 @@ const SETTINGS = [
   /(^|\/)(\.?(eslint|jest|vitest|playwright|cypress)[^/]*(rc|config)[^/]*)$/i,
 ];
 
+/** Installed tools live here, and nearly every check names one. */
+const DEPENDENCIES = /(^|\/)(node_modules|\.?venv|vendor)\//;
+
 /**
  * The edited files that decide what a pass means: tests, CI, tool settings, and any file a check
  * names.
@@ -211,9 +214,10 @@ const judgesAmong = (edited: string[], touched: string[], ignored: string[], rep
       .map((word) => path.posix.normalize(path.posix.join(repo.config.subdir ?? ".", word))),
   );
   const matches = (patterns: RegExp[], file: string): boolean => patterns.some((pattern) => pattern.test(file));
-  // Git cannot say whether the change made these. An environment file a check loads is no news.
-  const hidden = ignored
-    .filter((file) => matches(SETTINGS, file) || (named.has(file) && !path.posix.basename(file).startsWith(".env")))
+  // Git cannot say whether the change made these. A wholly ignored folder is listed as one entry.
+  const folders = ignored.filter((file) => file.endsWith("/") && !DEPENDENCIES.test(file));
+  const within = [...named].filter((file) => folders.some((folder) => file.startsWith(folder)) && !DEPENDENCIES.test(file) && sha256File(path.join(repo.path, file)) !== null);
+  const hidden = [...ignored.filter((file) => matches(SETTINGS, file) || named.has(file)), ...within]
     .map((file) => `${file} (ignored by git)`);
   const seen = [...new Set([...edited, ...touched])]
     .filter((file) => named.has(file) || matches(SETTINGS, file) || (matches(TESTS, file) && edited.includes(file)))

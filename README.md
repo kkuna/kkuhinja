@@ -88,7 +88,7 @@ A check is a command, or an object with `run` and any of these:
 
 `{base_ref}` is the remote's default branch.
 
-`kk verify` passes only if at least one check passed in every repo it covers. A tool that is not installed fails, `fail_on` or not. When a change edits existing tests, or edits or adds CI files, tool settings or a script that a check names, the verdict lists them as a `WARN`: a pass is worth less until someone has read that part.
+`kk verify` passes only if at least one check passed in every repo it covers. A tool that is not installed fails, `fail_on` or not. When a change edits existing tests, or edits or adds CI files, tool settings or a script that a check names, the verdict lists them as a `WARN`: a pass is worth less until someone has read that part. It goes by file names, so it points at the usual places and does not prove that nothing else was weakened.
 
 In the string form, a check's name decides when it runs. `build…`, `cdk_check…` and `e2e…` are left out of `--fast`. If there is a `test_changed` or `contract_test`, `--fast` runs that and a full run uses `test` or `test_all`.
 

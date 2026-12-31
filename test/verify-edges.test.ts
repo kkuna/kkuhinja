@@ -138,12 +138,12 @@ test("a change that edits its own checks is named", async () => {
 
 test("settings under another name, or ignored by git, are named too", async () => {
   write(at("api"), {
-    ".git/info/exclude": "conftest.py\nrun.sh\n.env\nnode_modules\nnotes.txt\n",
-    "GNUmakefile": "", ".ruff.toml": "", "conftest.py": "", "run.sh": "true\n", ".env": "", "notes.txt": "", "node_modules/x/package.json": "{}",
+    ".git/info/exclude": "conftest.py\nrun.sh\n.env\nnode_modules\nout\nnotes.txt\n",
+    "GNUmakefile": "", ".ruff.toml": "", "conftest.py": "", "run.sh": "true\n", ".env": "", "notes.txt": "", "node_modules/x/run.sh": "", "out/run.sh": "true\n", "out/other.sh": "",
   });
-  const result = await run({ test: ". ./.env; sh run.sh" });
+  const result = await run({ test: ". ./.env; sh run.sh; sh out/run.sh; sh node_modules/x/run.sh; ls out/gone.sh || true" });
   assert.deepEqual((result.data as { judges: unknown }).judges, [
-    { repo: "api", files: [".ruff.toml", "GNUmakefile", "conftest.py (ignored by git)", "run.sh (ignored by git)"] },
+    { repo: "api", files: [".ruff.toml", "GNUmakefile", ".env (ignored by git)", "conftest.py (ignored by git)", "out/run.sh (ignored by git)", "run.sh (ignored by git)"] },
   ]);
 });
 
