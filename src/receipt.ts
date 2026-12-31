@@ -24,7 +24,7 @@ interface Answer {
   receipt: Receipt | null;
 }
 
-const about = (receipt: Receipt): string =>
+export const about = (receipt: Receipt): string =>
   `receipt ${receipt.id} of ${receipt.createdAt.slice(0, 16).replace("T", " ")} UTC${receipt.fast ? ", --fast" : ""}`;
 
 const look = async (pack: Pack, repo: Repo, options: ReceiptOptions): Promise<Answer> => {

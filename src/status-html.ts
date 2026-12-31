@@ -5,6 +5,8 @@ import { repoStatus, type RepoStatus } from "./git.ts";
 import { activeLocks, describeLock, type Lock } from "./locks.ts";
 import { recentDecisions, staleDecisions, type Decision } from "./memory.ts";
 import { checkPollution, type Violation } from "./pollution.ts";
+import { about } from "./receipt.ts";
+import { recentReceipts, type Receipt } from "./receipts.ts";
 import type { Pack, Result } from "./types.ts";
 import { expandHome, plural, tilde, truncate, writeFileAtomic } from "./util.ts";
 
@@ -13,7 +15,7 @@ export interface Status {
   mode: Pack["mode"];
   root: string;
   at: string;
-  repos: { id: string; path: string; status: RepoStatus | null }[];
+  repos: { id: string; path: string; status: RepoStatus | null; receipt: Receipt | null }[];
   pins: PinStatus[];
   parity: ParityStatus[];
   pollution: Violation[];
@@ -31,6 +33,7 @@ export const gather = async (pack: Pack): Promise<Status> => {
         id: repo.id,
         path: repo.path,
         status: repo.exists ? await repoStatus(repo.path, repo.commonDir!, false) : null,
+        receipt: recentReceipts(pack, repo.id)[0] ?? null,
       })),
     ),
     checkPins(pack),
@@ -68,16 +71,19 @@ const problems = (status: Status): { level: "fail" | "warn"; text: string }[] =>
   ...status.findings.filter((finding) => finding.level === "warn").map((finding) => ({ level: "warn" as const, text: finding.text })),
 ];
 
+/** About the last run only. Whether it holds for the files as they are now is for `kk receipt` to say. */
+const lastRun = (repo: string, receipt: Receipt | null): string =>
+  receipt ? `last verify ended ${receipt.state}, ${about(receipt)}; for the code as it is now: kk receipt ${repo}` : "never verified on this machine";
+
 export const renderStatusText = (status: Status): string => {
   const width = Math.max(0, ...status.repos.map((repo) => repo.id.length));
   const found = problems(status);
   return [
     `pack ${status.pack} (${status.mode}) at ${tilde(status.root)}`,
-    ...status.repos.map(({ id, status: repo }) =>
-      repo
-        ? `${id.padEnd(width)}  ${repo.branch}  -${repo.behind}/+${repo.ahead}  ${repo.dirty > 0 ? `${repo.dirty} uncommitted` : "clean"}`
-        : `${id.padEnd(width)}  not on this machine`,
-    ),
+    ...status.repos.map(({ id, status: repo, receipt }) => {
+      const now = repo ? `${repo.branch}  -${repo.behind}/+${repo.ahead}  ${repo.dirty > 0 ? `${repo.dirty} uncommitted` : "clean"}` : "not on this machine";
+      return `${id.padEnd(width)}  ${now}  ${lastRun(id, receipt)}`;
+    }),
     `${plural(status.pins.length, "contract pin")}, ${plural(status.locks.length, "lock")}, ${plural(status.decisions.length, "recent decision")}`,
     ...status.locks.map((lock) => `lock ${describeLock(lock)}`),
     ...(found.length > 0 ? found.map((entry) => `${entry.level} ${entry.text}`) : ["nothing needs attention"]),
@@ -104,11 +110,12 @@ export const renderStatusHtml = (status: Status): string => {
   const found = problems(status);
   const list = (items: string[], empty: string): string =>
     items.length > 0 ? `<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul>` : `<p class="dim">${empty}</p>`;
-  const rows = status.repos.map(({ id, status: repo }) =>
-    repo
-      ? `<tr><td>${escape(id)}</td><td><code title="${escape(repo.branch)}">${escape(truncate(repo.branch, 36))}</code></td><td class="num${repo.behind > 0 ? " warn" : " dim"}">${repo.behind}</td><td class="num${repo.ahead > 0 ? "" : " dim"}">${repo.ahead}</td><td class="num${repo.dirty > 0 ? "" : " dim"}">${repo.dirty}</td></tr>`
-      : `<tr><td>${escape(id)}</td><td colspan="4" class="warn">not on this machine</td></tr>`,
-  );
+  const rows = status.repos.map(({ id, status: repo, receipt }) => {
+    const last = `<td>${escape(lastRun(id, receipt))}</td>`;
+    return repo
+      ? `<tr><td>${escape(id)}</td><td><code title="${escape(repo.branch)}">${escape(truncate(repo.branch, 36))}</code></td><td class="num${repo.behind > 0 ? " warn" : " dim"}">${repo.behind}</td><td class="num${repo.ahead > 0 ? "" : " dim"}">${repo.ahead}</td><td class="num${repo.dirty > 0 ? "" : " dim"}">${repo.dirty}</td>${last}</tr>`
+      : `<tr><td>${escape(id)}</td><td colspan="4" class="warn">not on this machine</td>${last}</tr>`;
+  });
   const settled = status.pins.filter((pin) => pin.state === "ok").length;
   const decisions = status.decisions.map((decision) => {
     const stale = decision.citations.filter((citation) => citation.state === "changed" || citation.state === "unavailable");
@@ -122,7 +129,7 @@ export const renderStatusHtml = (status: Status): string => {
 <h2>Needs attention</h2>
 ${list(found.map((entry) => `<span class="level ${entry.level}">${entry.level}</span> ${escape(entry.text)}`), "Nothing.")}
 <h2>Repos</h2>
-<div class="scroll"><table><thead><tr><th>Repo</th><th>Branch</th><th class="num">Behind</th><th class="num">Ahead</th><th class="num">Uncommitted</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+<div class="scroll"><table><thead><tr><th>Repo</th><th>Branch</th><th class="num">Behind</th><th class="num">Ahead</th><th class="num">Uncommitted</th><th>Last verify</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
 <h2>Contracts</h2>
 <p${status.pins.length > 0 ? "" : ' class="dim"'}>${status.pins.length > 0 ? `${settled} of ${status.pins.length} pinned files match` : "No pinned files."}${status.parity.length > 0 ? `, ${status.parity.filter((copy) => copy.state === "ok").length} of ${status.parity.length} copies equal their source` : ""}</p>
 <h2>Locks</h2>

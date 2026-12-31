@@ -6,6 +6,7 @@ import { register } from "../src/init-setup.ts";
 import { loadPack } from "../src/pack.ts";
 import { receipt, type ReceiptOptions } from "../src/receipt.ts";
 import { fingerprint } from "../src/receipts.ts";
+import { gather, renderStatusHtml, renderStatusText, type Status } from "../src/status-html.ts";
 import { verify, type VerifyOptions } from "../src/verify.ts";
 import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
@@ -201,4 +202,66 @@ test("a receipt that cannot be saved does not hide the result", async () => {
   fs.rmSync(at("data/receipts"));
   await check();
   assert.ok(!fs.readFileSync(at("data/receipts/shop.sqlite")).includes("secret-output"), "output is not kept");
+});
+
+const status = async () => gather(await loadPack(at("pack"), dir));
+const lineOf = (now: Status, repo = "api") => renderStatusText(now).split("\n").find((line) => line.startsWith(`${repo} `))!;
+
+test("status says how the newest run ended and when, and points to kk receipt for now", async () => {
+  await setup({ test: "test ! -e ../fail" });
+  const ended = async (state: string, quick: boolean) => {
+    const now = await status();
+    const { createdAt } = now.repos[0]!.receipt!;
+    const line = lineOf(now);
+    assert.ok(line.includes(`last verify ended ${state}, receipt `), line);
+    assert.ok(line.includes(`${createdAt.slice(0, 16).replace("T", " ")} UTC${quick ? ", --fast;" : ";"}`), line);
+    assert.match(line, /; for the code as it is now: kk receipt api$/);
+  };
+  await check();
+  await ended("pass", false);
+  write(at("api"), { "a.py": "edited since\n" });
+  assert.equal((await ask()).code, 1);
+  await ended("pass", false);
+  assert.doesNotMatch(lineOf(await status()), /\bverified\b|\bpassed\b/i, "an old pass is not a claim about now");
+  await check({ fast: true });
+  await ended("pass", true);
+  write(dir, { fail: "" });
+  await check();
+  await ended("fail", false);
+  await setup({ lint: { run: "true", when: ["*.md"] } });
+  await check();
+  await ended("nothing", false);
+  await setup({ test: "echo junk > junk.txt" });
+  await check();
+  await ended("moved", false);
+});
+
+test("status lists a repo that was never verified or is not on this machine, and creates nothing", async () => {
+  await setup({ test: "true" }, { repos: { api: { path: "../api", verify: { test: "true" } }, gone: { path: "../gone" } } });
+  const before = await status();
+  assert.deepEqual(before.repos.map((repo) => [repo.id, repo.receipt]), [["api", null], ["gone", null]]);
+  assert.match(lineOf(before), /clean  never verified on this machine$/);
+  assert.match(lineOf(before, "gone"), /not on this machine  never verified/);
+  for (const shown of [renderStatusText(before), renderStatusHtml(before)]) assert.doesNotMatch(shown, /\bpass/);
+  assert.equal(fs.existsSync(at("data/receipts")), false);
+
+  await check();
+  fs.renameSync(at("api"), at("moved-away"));
+  assert.match(lineOf(await status()), /not on this machine  last verify ended pass, receipt 1 /);
+});
+
+test("status gives the newest receipt as JSON, and the page says what the text says, escaped", async () => {
+  await setup({ test: "true" }, { repos: { api: { path: "../api", verify: { test: "true" } }, web: { path: "../web" } } });
+  makeRepo(at("web"), { "a.py": "a\n" });
+  await check({ fast: true });
+  await check();
+  const { repos } = JSON.parse(kk(at("api"), ["status", "--json"]).out) as Status;
+  assert.deepEqual(repos.map((repo) => repo.receipt && [repo.receipt.id, repo.receipt.state, repo.receipt.fast]), [[2, "pass", false], null]);
+
+  const now = await status();
+  const html = renderStatusHtml(now);
+  assert.ok(html.includes(`<td>${lineOf(now).slice(lineOf(now).indexOf("last verify"))}</td>`));
+  assert.ok(html.includes("<td>never verified on this machine</td>"));
+  now.repos[0]!.receipt!.createdAt = "<b>&";
+  assert.ok(!renderStatusHtml(now).includes("<b>"));
 });
