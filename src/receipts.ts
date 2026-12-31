@@ -4,8 +4,8 @@ import * as path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase, transaction } from "./db.ts";
 import { changes, defaultRef, git, sha256File } from "./git.ts";
-import type { Pack } from "./types.ts";
-import { dataDir } from "./util.ts";
+import type { Pack, Repo } from "./types.ts";
+import { dataDir, isInside, realpath } from "./util.ts";
 
 const BATCH = 200;
 /** Years of use, and still a small file. */
@@ -91,9 +91,10 @@ const overlay = async (repo: string, entries: Map<string, string>): Promise<void
 
 /**
  * Names the contents of a checkout, or of one commit. Both give the same answer for the same files,
- * so committing what was checked changes nothing. Files git ignores are not in it.
+ * so committing what was checked changes nothing. Files git ignores are not in it, nor is what
+ * `leaveOut` names.
  */
-export const fingerprint = async (repo: string, commit?: string): Promise<string> => {
+export const fingerprint = async (repo: string, commit?: string, leaveOut: (file: string) => boolean = () => false): Promise<string> => {
   const entries = new Map<string, string>();
   const from = commit ?? ((await git(repo, ["rev-parse", "--verify", "--quiet", "HEAD"])).out || null);
   if (from) {
@@ -105,8 +106,19 @@ export const fingerprint = async (repo: string, commit?: string): Promise<string
   }
   if (!commit) await overlay(repo, entries);
   const hash = createHash("sha256");
-  for (const file of [...entries.keys()].sort()) hash.update(`${entries.get(file)}\0${file}\0`);
+  for (const file of [...entries.keys()].filter((name) => !leaveOut(name)).sort()) hash.update(`${entries.get(file)}\0${file}\0`);
   return hash.digest("hex");
+};
+
+/**
+ * The contents of a pack's repo. A pack that lives in the repo keeps its reviews there, and writing
+ * down what a review found does not change what it was about.
+ */
+export const contentsOf = (pack: Pack, repo: Repo, commit?: string): Promise<string> => {
+  const root = realpath(pack.root);
+  const home = [repo.path, repo.configuredPath].map(realpath).find((folder) => isInside(root, folder));
+  const reviews = home === undefined ? null : `${path.relative(home, path.join(root, "reviews")).split(path.sep).join("/")}/`;
+  return fingerprint(repo.path, commit, (file) => reviews !== null && file.startsWith(reviews) && file.endsWith(".md"));
 };
 
 /** Where a commit left the default branch, which decides what counts as changed. */

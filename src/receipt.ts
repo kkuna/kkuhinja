@@ -1,7 +1,7 @@
 import { checkAllParity } from "./contracts.ts";
 import { git } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
-import { baseOf, fingerprint, receiptsFor, recentReceipts, type Receipt } from "./receipts.ts";
+import { baseOf, contentsOf, receiptsFor, recentReceipts, type Receipt } from "./receipts.ts";
 import type { Pack, Repo, Result } from "./types.ts";
 import { Refusal, tilde } from "./util.ts";
 import { asksAtAll, checksDigest, reposToCheck } from "./verify.ts";
@@ -18,6 +18,9 @@ export interface ReceiptOptions {
 
 interface Answer {
   repo: string;
+  path: string;
+  /** Whether the contents differ from where the work left the default branch. */
+  changed: boolean;
   verified: boolean;
   reason: string;
   tree: string;
@@ -34,8 +37,11 @@ const look = async (pack: Pack, repo: Repo, options: ReceiptOptions): Promise<An
     if (!found.ok) throw new Refusal(`${repo.id} has no commit ${options.commit}`, "fetch it, or leave out --commit to look at the files on disk");
     commit = found.out;
   }
-  const [tree, base] = await Promise.all([fingerprint(repo.path, commit), asksAtAll(repo) ? baseOf(repo.path, commit) : null]);
-  const answer = (verified: boolean, reason: string, receipt: Receipt | null): Answer => ({ repo: repo.id, verified, reason, tree, receipt });
+  const [tree, left] = await Promise.all([contentsOf(pack, repo, commit), baseOf(repo.path, commit)]);
+  const base = asksAtAll(repo) ? left : null;
+  // Without a default branch the last commit is all there is to compare with; without any, all is new.
+  const changed = tree !== (await contentsOf(pack, repo, left ?? "HEAD").catch(() => null));
+  const answer = (verified: boolean, reason: string, receipt: Receipt | null): Answer => ({ repo: repo.id, path: repo.path, changed, verified, reason, tree, receipt });
 
   const same = receiptsFor(pack, repo.id, tree);
   if (same.length === 0) {
@@ -68,7 +74,7 @@ export const receipt = async (pack: Pack, options: ReceiptOptions = {}): Promise
     return { code: 0, text: rows.map(line).join("\n") || "no receipts yet", data: rows };
   }
   const answers = await Promise.all(
-    repos.map((repo): Promise<Answer> | Answer => (repo.exists ? look(pack, repo, options) : { repo: repo.id, verified: false, reason: "the repo is not on this machine", tree: "", receipt: null })),
+    repos.map((repo): Promise<Answer> | Answer => (repo.exists ? look(pack, repo, options) : { repo: repo.id, path: repo.path, changed: false, verified: false, reason: "the repo is not on this machine", tree: "", receipt: null })),
   );
   // These depend on other repos too, so the receipt cannot vouch for them now.
   const [parity, pollution] = options.commit === undefined ? await Promise.all([checkAllParity(pack), checkPollution(pack)]) : [[], []];

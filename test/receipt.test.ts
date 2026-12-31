@@ -193,6 +193,28 @@ test("a repo lying in the checkout is read without running what its config names
   assert.equal(fs.existsSync(at("ran")), false);
 });
 
+test("a review kept in the repo's own pack does not end the receipt", async () => {
+  write(at("api"), { ".kkuhinja/workspace.json": { id: "own", repos: { api: { path: "..", verify: { test: "true" } } } } });
+  await register(at("api/.kkuhinja"));
+  const own = (...args: string[]) => kk(at("api"), [...args, "--pack", "own"]);
+  const changed = () => JSON.parse(own("receipt", "api", "--json").out).repos[0].changed;
+  commit(at("api"), "the pack");
+  sh(at("api"), "update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.equal(own("verify", "api").code, 0);
+  write(at("api"), { ".kkuhinja/reviews/one.md": "fine" });
+  assert.equal(own("receipt", "api").code, 0);
+  assert.equal(changed(), false, "a review is no change to review");
+  commit(at("api"), "with the review");
+  assert.equal(changed(), false);
+  assert.equal(own("receipt", "api", "--commit", "HEAD").code, 0);
+  for (const file of [".kkuhinja/reviews/run.sh", ".kkuhinja/rules.md", "reviews/one.md"]) {
+    write(at("api"), { [file]: "x" });
+    assert.equal(own("receipt", "api").code, 1, file);
+    assert.equal(changed(), true, file);
+    fs.rmSync(at("api", file));
+  }
+});
+
 test("a receipt that cannot be saved does not hide the result", async () => {
   await setup({ test: "echo secret-output; false" });
   write(at("data"), { receipts: "a file in the way" });

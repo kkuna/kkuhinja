@@ -248,6 +248,36 @@ test("an approval counts only for a known commit with every criterion held", asy
   assert.equal((await review({ head: main }, "look at pull request 41 please")).verdict, "approve");
 });
 
+test("review reads uncommitted files, and only for as long as they stay the same", async () => {
+  write(pack, { "plans/loose.md": "# Loose\n\n- **Primary Repo(s):** `api`\n\n- **AC-1:** one\n" });
+  const tree = worktree("loose");
+  const approval = { verdict: "approve", head: "", base: "origin/main", criteria: [{ id: "AC-1", holds: "yes", evidence: "a" }], findings: [], questions: [], dismissed: [], notChecked: [] };
+  const review = (over: object = {}) => start("kk-review", { repo: "api", folder: api, worktree: tree, task: "loose", ...over });
+  agent = () => approval;
+  assert.match((await review()).stop, /nothing in .*loose differs/);
+  assert.match((await review({ change: "loose" })).stop, /not both/);
+
+  write(tree, { "a.py": "loose\n", "new.py": "new\n" });
+  assert.equal(kk(tree, ["verify", "api"]).code, 0);
+  calls = [];
+  const good = await review();
+  assert.deepEqual([good.verdict, good.refused, good.head, good.checks.passed], ["approve", [], null, true]);
+  assert.ok(calls[0]!.brief.includes(tree));
+  const text = fs.readFileSync(good.file, "utf8");
+  assert.ok(text.includes(good.tree) && !text.includes(box), "names the contents, and no path of this machine");
+  const head = commit(tree, "as reviewed");
+  assert.equal(JSON.parse(kk(tree, ["receipt", "api", "--commit", head, "--json"]).out).repos[0].tree, good.tree, "the commit is what was approved");
+
+  assert.equal((await review()).verdict, "approve", "committed work is reviewed the same way");
+  agent = () => ({ ...approval, criteria: [] });
+  assert.match((await review()).refused.join(), /AC-1/);
+  agent = () => (write(tree, { "a.py": "edited meanwhile\n" }), kk(tree, ["verify", "api"]), approval);
+  const moved = await review();
+  assert.deepEqual([moved.verdict, moved.tree, moved.checks], ["needs discussion", null, { passed: false, warnings: [] }]);
+  assert.match(fs.readFileSync(moved.file, "utf8"), /not shown to pass: the files changed/);
+  assert.match(moved.refused.join(), /changed during the review/);
+});
+
 test("review writes its verdict to the pack and leaves the repo clean", async () => {
   agent = () => ({
     verdict: "request changes",

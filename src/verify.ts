@@ -5,7 +5,7 @@ import { checkAllParity, checkPins, describePin } from "./contracts.ts";
 import { type Changed, changedFiles, changes, cleanEnv, editedFiles, git, ignoredFiles, repoStatus, sha256File } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
 import { readTarget, type Target } from "./preflight.ts";
-import { baseOf, fingerprint, saveReceipts, type Receipt, unwatched } from "./receipts.ts";
+import { baseOf, contentsOf, saveReceipts, type Receipt, unwatched } from "./receipts.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
 import { isRecord, matchesAny, plural, readText, Refusal, resolveInside, shellQuote, stripAnsi, tilde, visible } from "./util.ts";
 
@@ -409,7 +409,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
         const [edited, ignored, silent] = await Promise.all([editedFiles(repo.path), ignoredFiles(repo.path), unwatched(repo.path)]);
         const before = await snapshot(repo);
         // Named before the checks run: what they change was not what they checked.
-        const [tree, base] = await Promise.all([fingerprint(repo.path).catch((error: Error) => error), asksAtAll(repo) ? baseOf(repo.path) : null]);
+        const [tree, base] = await Promise.all([contentsOf(pack, repo).catch((error: Error) => error), asksAtAll(repo) ? baseOf(repo.path) : null]);
         return [repo.id, { checks, asks, changed, edited, ignored, silent, before, tree, base }] as const;
       }),
     ),
@@ -480,7 +480,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   const unproven = repos.map((repo) => repo.id).filter((id) => !results.some((result) => result.repo === id && (result.state === "pass" || result.state === "fail")));
   const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked === 0 : unproven.length > 0) ? "NOTHING RAN" : "PASS";
   const receipts: { repo: string; id: number; tree: string; state: Receipt["state"] }[] = [];
-  const after = new Map(await Promise.all([...plans.keys()].map(async (id) => [id, await fingerprint(pack.repos.find((repo) => repo.id === id)!.path).catch(() => null)] as const)));
+  const after = new Map(await Promise.all([...plans.keys()].map(async (id) => [id, await contentsOf(pack, pack.repos.find((repo) => repo.id === id)!).catch(() => null)] as const)));
   const rows = repos.flatMap((repo): Omit<Receipt, "id" | "createdAt">[] => {
     const plan = plans.get(repo.id);
     if (!plan || plan.checks.length === 0) return [];
