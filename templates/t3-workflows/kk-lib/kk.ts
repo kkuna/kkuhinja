@@ -54,7 +54,7 @@ export const commitOf = async (repo: string, name: string): Promise<string | nul
  */
 export const headsOf = async (repo: string, change: string): Promise<string[] | null> => {
   const text = change.trim();
-  const number = /^(?:pull request|merge request|pr|mr)?\s*[#!]?(\d{1,6})$/i.exec(text)?.[1] ?? /\/(?:pull|merge_requests)\/(\d+)\b/.exec(text)?.[1];
+  const number = /^[#!]?(\d{1,6})$/.exec(text)?.[1] ?? /\b(?:pull request|merge request|pr|mr)\s*[#!]?(\d{1,6})\b/i.exec(text)?.[1] ?? /\/(?:pull|merge_requests)\/(\d+)\b/.exec(text)?.[1];
   if (number) {
     const listed = await git(repo, ["ls-remote", "origin", `refs/pull/${number}/head`, `refs/merge-requests/${number}/head`]);
     return listed ? listed.split("\n").map((line) => line.split("\t")[0]!) : null;

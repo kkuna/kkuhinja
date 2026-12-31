@@ -11,7 +11,7 @@ const { workflow, step, agent, title } = T3;
 const Payload = Schema.Struct({
   repo: Schema.String,
   folder: Schema.String,
-  /** What to review, in words the reviewer can resolve: a pull request, a branch, a commit range. */
+  /** A pull request, a branch, a commit or a range. An approval of anything vaguer does not count. */
   change: Schema.String,
   task: Schema.optional(Schema.String),
   pack: Schema.optional(Schema.String),
@@ -63,7 +63,7 @@ const cell = (text: string): string => text.replace(/\s+/g, " ").replaceAll("|",
 const criterion = (text: string): string | undefined => /\bAC-\d+/i.exec(text)?.[0].toUpperCase();
 
 /** What an approval has to show, checked here because the reviewer cannot vouch for itself. */
-const gaps = (start: typeof Start.Type, review: typeof Review.Type, heads: readonly string[] | null, reviewed: string | null): string[] => {
+const gaps = (start: typeof Start.Type, review: typeof Review.Type, heads: readonly string[] | null, reviewed: string | null, change: string): string[] => {
   const holds = (id: string): boolean => {
     const own = review.criteria.filter((entry) => criterion(entry.id) === id);
     return own.length > 0 && own.every((entry) => entry.holds === "yes");
@@ -73,6 +73,7 @@ const gaps = (start: typeof Start.Type, review: typeof Review.Type, heads: reado
   return [
     ...(reviewed === null ? [`The reviewed commit is not known: the review names "${review.head}".`] : []),
     ...(heads === null ? ["The pull request was not found on origin, so nothing shows this is its commit. Name its branch instead."] : []),
+    ...(heads?.length === 0 ? [`"${change}" names no commit, so nothing shows this is it. Name a branch, a commit or a pull request.`] : []),
     ...(reviewed !== null && heads !== null && heads.length > 0 && !heads.includes(reviewed) ? [`It reviewed ${reviewed}, but the change is at ${heads.join(" or ")}.`] : []),
     ...(review.base.trim() === "" ? ["It does not say what the change was compared with."] : []),
     ...(unmet.length > 0 ? [`Not shown to hold: ${unmet.join(", ")}.`] : []),
@@ -141,7 +142,7 @@ workflow(
         return heads?.find((head) => head.startsWith(named)) ?? (await commitOf(start.checkout, named));
       }),
     );
-    const refused = review.value.verdict === "approve" ? gaps(start, review.value, heads, reviewed) : [];
+    const refused = review.value.verdict === "approve" ? gaps(start, review.value, heads, reviewed, change) : [];
     const verdict = refused.length > 0 ? "needs discussion" : review.value.verdict;
     const file = yield* step(
       "write-review",

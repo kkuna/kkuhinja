@@ -144,6 +144,14 @@ test("implement does not take an untouched checkout for finished work", async ()
   assert.equal((await start("kk-implement", { repo: "api", task: "x", folder: api })).summary, "done");
 });
 
+test("implement stops when it cannot tell what changed", async () => {
+  const tree = worktree("orphan");
+  sh(tree, "checkout", "-q", "--orphan", "unrelated");
+  commit(tree, "no shared history");
+  agent = () => built(tree);
+  assert.match((await start("kk-implement", { repo: "api", task: "x", folder: api })).stop, /cannot tell what changed/);
+});
+
 test("implement does not accept a fix made in another worktree", async () => {
   const [first, second] = [worktree("first"), worktree("second")];
   write(first, { broken: "" });
@@ -169,7 +177,7 @@ test("an approval counts only for a known commit with every criterion held", asy
   assert.deepEqual([good.verdict, good.refused, good.head], ["approve", [], head]);
   assert.ok(calls[0]!.brief.includes(head));
   assert.equal((await review({ head: head.slice(0, 10) }, "main..feature")).verdict, "approve");
-  assert.equal((await review({}, "the thing I pushed")).verdict, "approve", "a known commit is enough when the words name none");
+  assert.match((await review({}, "the thing I pushed")).refused.join(), /names no commit/);
   const cases: [object, RegExp][] = [
     [{ head: "" }, /commit is not known/],
     [{ head: "feature" }, /commit is not known/],
@@ -194,6 +202,7 @@ test("an approval counts only for a known commit with every criterion held", asy
   sh(`${api}.origin`, "update-ref", "refs/pull/41/head", main);
   assert.equal((await review({}, "pull request 41")).verdict, "needs discussion");
   assert.equal((await review({ head: main }, "PR #41")).verdict, "approve");
+  assert.equal((await review({ head: main }, "look at pull request 41 please")).verdict, "approve");
 });
 
 test("review writes its verdict to the pack and leaves the repo clean", async () => {

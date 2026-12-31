@@ -44,7 +44,10 @@ test("history that cannot be compared is not the same as no change", async () =>
   sh(at("api"), "checkout", "-q", "--orphan", "other");
   commit(at("api"), "unrelated");
   await assert.rejects(run({ lint: "false {files}" }), /shares no history with origin\/main/);
-  assert.equal((await run({ test: "true" })).code, 0, "a check that does not ask is not held up");
+  const result = await run({ test: "true" });
+  assert.equal(result.code, 0, "a check that does not ask is not held up");
+  assert.deepEqual((result.data as { judges: unknown }).judges, [{ repo: "api", files: null }]);
+  assert.match(result.text, /cannot tell whether this change edits its own checks/);
 });
 
 test("diagnostics count however the tool spells the path", async () => {
@@ -115,10 +118,13 @@ test("a change that edits its own checks is named", async () => {
   commit(at("api"), "tests");
   sh(at("api"), "push", "-q", "origin", "HEAD:refs/heads/next");
   sh(at("api"), "update-ref", "refs/remotes/origin/main", "HEAD");
-  const judges = (result: { data: unknown }) => (result.data as { judges: { repo: string; files: string[] }[] }).judges;
+  const judges = (result: { data: unknown }) => (result.data as { judges: { repo: string; files: string[] | null }[] }).judges;
   const checks = { test: "sh ./check.sh" };
   write(at("api"), { "src/a.py": "changed", "tests/test_new.py": "new" });
   assert.deepEqual(judges(await run(checks, {}, { subdir: "app" })), [], "a new test weakens nothing");
+  write(at("api"), { "conftest.py": "", ".github/workflows/x.yml": "", "app/run.sh": "true\n" });
+  assert.deepEqual(judges(await run({ test: "sh run.sh" }, {}, { subdir: "app" })), [{ repo: "api", files: [".github/workflows/x.yml", "app/run.sh", "conftest.py"] }], "new settings can");
+  for (const file of ["conftest.py", ".github", "app/run.sh"]) fs.rmSync(at("api", file), { recursive: true });
   write(at("api"), { "app/check.sh": "true\n", "tests/test_a.py": "assert True\n" });
   fs.rmSync(at("api/tests/test_b.py"));
   const wanted = [{ repo: "api", files: ["app/check.sh", "tests/test_a.py", "tests/test_b.py"] }];

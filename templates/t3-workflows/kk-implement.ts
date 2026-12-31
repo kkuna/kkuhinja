@@ -27,8 +27,8 @@ const Checked = Schema.Struct({
   path: Schema.String,
   /** Null when there is no default branch to compare with. */
   changed: Schema.NullOr(Schema.Number),
-  /** Tests, CI and settings the change edited: they decide what a pass is worth. */
-  editedChecks: Schema.Array(Schema.String),
+  /** Tests, CI and settings the change edited: they decide what a pass is worth. Null when unknown. */
+  editedChecks: Schema.NullOr(Schema.Array(Schema.String)),
   failures: Schema.Array(Schema.String),
 });
 
@@ -87,7 +87,7 @@ workflow(
             verdict: String(data.verdict),
             path,
             changed: data.revisions[0].changed as number | null,
-            editedChecks: data.judges.flatMap((entry: any) => entry.files.map(String)) as string[],
+            editedChecks: data.judges.some((entry: any) => entry.files === null) ? null : (data.judges.flatMap((entry: any) => entry.files.map(String)) as string[]),
             failures: [
               ...data.checks.filter((check: any) => check.state === "fail").map((check: any) => `${check.name}: ${check.detail}\n${check.digest.join("\n")}`),
               ...data.parity.map((copy: any) => `${copy.copy} ${copy.detail}`),
@@ -99,6 +99,9 @@ workflow(
       home = checked.path;
       // The checks pass on an untouched checkout too.
       if (checked.changed === 0) return yield* stop(`nothing changed in ${worktree}. The agent said: ${built.value.summary.slice(0, 400)}`);
+      if (checked.changed === null || checked.editedChecks === null) {
+        return yield* stop(`cannot tell what changed in ${worktree}: it shares no history with the default branch`);
+      }
       if (checked.verdict === "PASS") return { ...built.value, editedChecks: checked.editedChecks, thread: built.thread.threadId };
       if (checked.verdict !== "FAIL") return yield* stop(`no check applied to the change in ${worktree}, so nothing shows it works`);
       if (round === FIXES) {

@@ -183,31 +183,37 @@ const namesOneOf = (line: string, files: string[], subdir: string, cwd: string):
   );
 };
 
-const JUDGES = [
-  // Tests and what they compare with.
+/** Tests and what they compare with. A new one can only add to what is checked. */
+const TESTS = [
   /(^|\/)(tests?|specs?|e2e|__tests__|__snapshots__)\//i,
-  /(^|\/)(test_[^/]*|conftest\.py|[^/]*[._-](test|spec)s?\.[^/]+)$/i,
+  /(^|\/)(test_[^/]*|[^/]*[._-](test|spec)s?\.[^/]+)$/i,
   /(^|\/)[^/]*Tests?\.(java|kt|cs|php|swift|scala)$/,
+];
+/** What decides which tests run and how strictly. A new one can turn them off. */
+const SETTINGS = [
   // What CI runs.
   /^\.github\/(workflows|actions)\//,
   /(^|\/)(\.gitlab-ci\.yml|\.circleci\/.*|Jenkinsfile|azure-pipelines\.yml|bitbucket-pipelines\.yml)$/,
   // Where commands and the strictness of tools are set.
-  /(^|\/)(package\.json|Makefile|justfile|Taskfile\.ya?ml|tox\.ini|noxfile\.py|pytest\.ini|setup\.cfg|pyproject\.toml|ruff\.toml|mypy\.ini|biome\.jsonc?|tsconfig[^/]*\.json)$/,
+  /(^|\/)(conftest\.py|package\.json|Makefile|justfile|Taskfile\.ya?ml|tox\.ini|noxfile\.py|pytest\.ini|setup\.cfg|pyproject\.toml|ruff\.toml|mypy\.ini|biome\.jsonc?|tsconfig[^/]*\.json)$/,
   /(^|\/)(\.?(eslint|jest|vitest|playwright|cypress)[^/]*(rc|config)[^/]*)$/,
 ];
 
 /**
  * The edited files that decide what a pass means: tests, CI, tool settings, and any file a check
- * names. New files are not among them: they can add a test, not weaken one.
+ * names.
  */
-const judgesAmong = (edited: string[], repo: Repo, checks: Check[]): string[] => {
+const judgesAmong = (edited: string[], touched: string[], repo: Repo, checks: Check[]): string[] => {
   const named = new Set(
     checks
       .flatMap((check) => [...check.run.split(/[\s'"`=;|&()<>]+/), check.expect_stdout_file ?? ""])
       .filter(Boolean)
       .map((word) => path.posix.normalize(path.posix.join(repo.config.subdir ?? ".", word))),
   );
-  return edited.filter((file) => named.has(file) || JUDGES.some((pattern) => pattern.test(file)));
+  const matches = (patterns: RegExp[], file: string): boolean => patterns.some((pattern) => pattern.test(file));
+  return [...new Set([...edited, ...touched])]
+    .filter((file) => named.has(file) || matches(SETTINGS, file) || (matches(TESTS, file) && edited.includes(file)))
+    .sort();
 };
 
 /** What changed can only hold up a repo with a check that asks. */
@@ -358,7 +364,8 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   const results: CheckResult[] = [];
   /** `changed` counts files that differ from the default branch, null when that is unknown. */
   const revisions: { repo: string; path: string; head: string; uncommitted: number; changed: number | null }[] = [];
-  const judges: { repo: string; files: string[] }[] = [];
+  /** `files` is null when that could not be worked out. */
+  const judges: { repo: string; files: string[] | null }[] = [];
   // All of it before the first command runs: a check may well write into another repo.
   // With --expect-clean that goes for every repo of the pack, verified or not.
   const others = options.expectClean ? pack.repos.filter((repo) => repo.exists && !repos.includes(repo)) : [];
@@ -400,12 +407,13 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       say(`  ${result.state.toUpperCase()} ${result.name}${result.detail ? `: ${result.detail}` : ""}${result.seconds >= 1 ? ` (${result.seconds}s)` : ""}`);
       for (const line of result.digest) say(`    | ${line}`);
     }
-    const files = judgesAmong(edited ?? [], repo, checks);
-    if (files.length > 0) {
+    const files = judgesAmong(edited ?? [], plan.changed?.touched ?? [], repo, checks);
+    if (edited === null) {
+      judges.push({ repo: repo.id, files: null });
+      say("  WARN cannot tell whether this change edits its own checks: there is no shared history to compare with");
+    } else if (files.length > 0) {
       judges.push({ repo: repo.id, files });
       say(`  WARN this change edits what checks it, so read that part: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`);
-    } else if (edited === null) {
-      say("  WARN cannot tell whether this change edits its own checks: there is no shared history to compare with");
     }
   }
   for (const repo of [...repos, ...others]) {
@@ -442,7 +450,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   const unproven = repos.map((repo) => repo.id).filter((id) => !results.some((result) => result.repo === id && (result.state === "pass" || result.state === "fail")));
   const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked === 0 : unproven.length > 0) ? "NOTHING RAN" : "PASS";
   const skipped = results.filter((result) => result.state === "skip").length;
-  const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0) + judges.length + [...plans.values()].filter((plan) => plan.edited === null && plan.checks.length > 0).length;
+  const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0) + judges.length;
   say(
     `${verdict}: ${options.cleanlinessOnly ? "cleanliness and contracts only, no repo checks" : `${ran} passed, ${failures} failed, ${warned} warned, ${skipped} skipped`}${unproven.length > 0 ? `. No check passed for ${unproven.join(", ")}, so nothing shows it works` : verdict === "NOTHING RAN" ? ". This is not evidence that anything works" : ""}`,
   );
