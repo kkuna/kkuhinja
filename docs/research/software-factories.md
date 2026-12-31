@@ -58,7 +58,7 @@ OpenHands, Paperclip, Multica and gstack are popular and active in the same area
 
 ## What is bad
 
-Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, CI was added, and `kk receipt` now covers improvement 2.
+Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, and `kk receipt` now covers improvement 2.
 
 | # | Problem | Result today | Where |
 |---|---|---|---|
@@ -75,7 +75,6 @@ Numbers 1, 2, 3 and 6 break the project's own rule B-05, "No false pass".
 Other gaps:
 
 - **Evidence is thin.** `verify` reports HEAD and a count of uncommitted files. Editing the same file twice gives the same identity, so a result cannot be tied to exact contents.
-- **No CI for kkuhinja itself.** The repo has no GitHub workflow.
 - **No usage evidence yet.** All 13 commits are from one day, and on the machine checked no decision is recorded and the three workflows are not installed. The benefit is plausible, not shown.
 
 ## What the evidence says
@@ -96,7 +95,6 @@ Other gaps:
 - List changed tests, check scripts and CI files in the verdict. Send them to review rather than failing outright, because many are legitimate.
 - In `kk-review`, resolve the commit in code. Reject an approval that skips a criterion or names another commit.
 - Clear the remembered drift once it is resolved.
-- Run `npm run check` in CI.
 
 ### 2. Save a receipt
 

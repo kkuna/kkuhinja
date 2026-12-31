@@ -15,7 +15,7 @@ import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 const box = sandbox();
 const api = path.join(box, "api");
 const pack = path.join(box, "pack");
-type AgentCall = { name: string; brief: string; project?: string; thread?: unknown; workspace?: { type: string; baseRef?: string } };
+type AgentCall = { name: string; brief: string; project?: string; model?: unknown; thread?: unknown; workspace?: { type: string; baseRef?: string } };
 type Body = (payload: any, run: { id: string }) => Effect.Effect<any, any>;
 const workflows = new Map<string, { payload: Schema.Codec<any>; body: Body }>();
 
@@ -108,7 +108,9 @@ test("implement briefs from the pack, sends failures back, and passes once fixed
     else fs.rmSync(path.join(tree, "broken"));
     return built(tree);
   };
-  const result = await start("kk-implement", { repo: "api", task: "Make it better", folder: api });
+  const model = { instanceId: "some-provider", model: "some-model" };
+  const result = await start("kk-implement", { repo: "api", task: "Make it better", folder: api, model });
+  assert.deepEqual(calls.map((call) => call.model), [model, undefined], "a continued thread keeps its model too");
   assert.equal(result.summary, "done");
   assert.equal(typeof result.receipt, "number");
   assert.deepEqual(calls.map((call) => call.name), ["implement", "fix-1"]);

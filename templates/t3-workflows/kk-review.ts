@@ -1,7 +1,7 @@
 // One reviewer for one change, held to the pack's rules and the ticket's criteria. The verdict is
 // written to the pack's reviews folder and nowhere else: not to the repo, not to the pull request.
 //
-//   t3 workflow start kk-review --key <change> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","change":"pull request 41"}'
+//   t3 workflow start kk-review --key <change> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","change":"pull request 41","model":{"instanceId":"<provider>","model":"<model>"}}'
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { commitOf, headsOf, kk, packArgs } from "./kk-lib/kk.ts";
@@ -15,6 +15,8 @@ const Payload = Schema.Struct({
   change: Schema.String,
   task: Schema.optional(Schema.String),
   pack: Schema.optional(Schema.String),
+  /** Who does it, as T3 names its providers and models. Needed when the project has no default model. */
+  model: Schema.optional(Schema.Struct({ instanceId: Schema.String, model: Schema.String })),
 });
 const Start = Schema.Struct({
   briefing: Schema.String,
@@ -106,7 +108,7 @@ workflow(
   "kk-review",
   { version: 4, payload: Payload },
   Effect.fn(function* (payload, run) {
-    const { repo, folder, change, task, pack } = payload;
+    const { repo, folder, change, task, pack, model } = payload;
     yield* title(`Review ${repo}: ${change}`);
     const start = yield* step(
       "preflight",
@@ -128,6 +130,7 @@ workflow(
     const review = yield* agent("review", {
       project: folder,
       title: `Review ${repo}: ${change}`,
+      ...(model ? { model } : {}),
       timeout: "2 hours",
       returns: Review,
       brief: `Change to review in the ${repo} repo: ${change}${heads !== null && heads.length > 0 ? `, at commit ${heads.join(" or ")}` : ""}\n\n${BRIEF}\n\n# Briefing from the project's pack\n\n${start.briefing}`,

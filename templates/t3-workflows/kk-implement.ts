@@ -2,7 +2,7 @@
 // result with the repo's real commands. Failures go back to the same agent twice. Nothing is
 // pushed and no pull request is opened.
 //
-//   t3 workflow start kk-implement --key <task> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo"}'
+//   t3 workflow start kk-implement --key <task> --input '{"repo":"api","task":"AB-12","folder":"/path/to/repo","model":{"instanceId":"<provider>","model":"<model>"}}'
 import { realpathSync } from "node:fs";
 import { kk, packArgs } from "./kk-lib/kk.ts";
 
@@ -15,6 +15,8 @@ const Payload = Schema.Struct({
   /** The repo's folder, which is also its T3 project. */
   folder: Schema.String,
   pack: Schema.optional(Schema.String),
+  /** Who does it, as T3 names its providers and models. Needed when the project has no default model. */
+  model: Schema.optional(Schema.Struct({ instanceId: Schema.String, model: Schema.String })),
 });
 const Start = Schema.Struct({ briefing: Schema.String, base: Schema.NullOr(Schema.String), head: Schema.String });
 const Built = Schema.Struct({
@@ -40,7 +42,7 @@ workflow(
   "kk-implement",
   { version: 4, payload: Payload },
   Effect.fn(function* (payload) {
-    const { repo, task, folder, pack } = payload;
+    const { repo, task, folder, pack, model } = payload;
     yield* title(`${repo}: ${task}`);
     const ticket = /^[A-Za-z][A-Za-z0-9]*-\d+$/.test(task);
     const start = yield* step(
@@ -56,6 +58,7 @@ workflow(
     let built = yield* agent("implement", {
       project: folder,
       title: `${repo}: ${task}`,
+      ...(model ? { model } : {}),
       workspace: start.base
         ? { type: "worktree", baseRef: start.base, startFromOrigin: true }
         : { type: "worktree", baseRef: "HEAD" },
