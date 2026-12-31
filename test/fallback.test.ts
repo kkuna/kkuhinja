@@ -78,17 +78,19 @@ test("a later handover goes on in the same worktree, and further rounds stay wit
   ]);
   const handover = play.calls[3]!;
   assert.deepEqual([handover.project, handover.workspace], [api, { type: "existing_worktree", worktreePath: tree }]);
+  assert.deepEqual(play.asked[0]!.data.builtBy, "b, s", "a rework adds to who built it");
   assert.match(handover.brief, /Do it[^]*do nothing twice[^]*Wrong sum[^]*B-01 Rule/);
   for (const call of [play.calls[5]!, play.calls[7]!]) assert.deepEqual(call.thread, { threadId: "thread-of-round-1-rework-2" });
 });
 
 test("only a used-up subscription hands work over", async () => {
   const cut = (text: string) => `the agent's turn was cut short: failed: ${text}`;
-  const over = ["You've hit your weekly limit", "You've hit your Opus limit", "You\u2019ve hit your usage limit.", "You're out of extra usage", "You're out of usage credits", "429 Too Many Requests", "You exceeded your current quota"];
+  const over = ["You've hit your weekly limit", "You've hit your Opus limit", "You\u2019ve hit your usage limit.", "You're out of extra usage", "You're out of usage credits", "429 Too Many Requests", "You exceeded your current quota", "insufficient_quota", "5-hour limit reached", "You are out of free messages"];
   const not = [
     cut("the process crashed"),
     cut("Disk quota exceeded"),
     cut("context window limit reached"),
+    cut("You've reached your context window limit"),
     "the agent's turn was stopped: interrupted",
     "the agent's turn was stopped: it was not done after 3 hours",
     `${cut("You've hit your usage limit")}; its turn could not be stopped`,
@@ -171,4 +173,35 @@ test("a reviewer that had to build does not review while another model can", asy
   cast("empty-list", { "round-1-review": usedUp });
   assert.match((await run({ reviewer, fallback: [] })).stop, /round-1-review was not done/);
   assert.deepEqual(who(), [["implement", "builder"], ["round-1-review", "reader"]]);
+});
+
+test("a replacement that cannot be started is started again, and never sent into the old thread", async () => {
+  const tree = cast("no-start", { implement: usedUp, "implement-2": new Error("the agent could not be started: no connection") });
+  play.answers = [{ choice: "Try again", reason: "the network is back" }, "Leave it"];
+  await run();
+  assert.deepEqual(who().slice(0, 3), [["implement", "builder"], ["implement-2", "spare"], ["implement-3", "spare"]]);
+  assert.deepEqual(play.calls[2]!.workspace, { type: "existing_worktree", worktreePath: tree });
+  assert.match(play.calls[2]!.brief, /Finish it[^]*the network is back/);
+});
+
+test("no answer ends the run, and says where the work is", async () => {
+  const tree = cast("silence", { implement: new Error("it crashed"), "round-1-rework": new Error("it crashed") }, () => back);
+  play.answers = [];
+  assert.match((await run()).stop, /implement was not done, in thread thread-of-implement: .*it crashed/);
+  assert.deepEqual(steps(), ["implement"]);
+  play.answers = ["Try again"];
+  const { stop } = await run();
+  assert.ok(stop.startsWith(`round-1-rework was not done, in ${tree}, in thread thread-of-implement`), stop);
+});
+
+test("a delivery that is tried again holds only for what was approved", async () => {
+  const tree = cast("days-later", { "round-1-deliver": new Error("the agent's turn was stopped: interrupted") });
+  play.answers = ["Commit only", { choice: "Try again", meanwhile: () => write(tree, { "a.py": "slipped in\n" }) }];
+  assert.match((await run()).stop, /round-1-deliver was not done, in .*days-later.*the approval no longer counts/);
+  assert.equal(steps().at(-1), "round-1-deliver", "nobody was asked to commit it");
+
+  play.calls = [];
+  play.answers = ["Commit only", "Try again"];
+  assert.match((await run()).commit, /^[0-9a-f]{40}$/);
+  assert.equal(steps().at(-1), "round-1-deliver-2");
 });

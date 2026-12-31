@@ -47,7 +47,7 @@ const FAILED = /^the agent(?:'s turn was cut short| could not be started):/;
 const STILL_RUNNING = /could not be stopped/;
 /** How the providers word a used-up subscription. */
 const LIMIT =
-  /\b(?:hit|reached) your [^\n\u00B7]*\blimit\b|\b(?:usage|rate|session|weekly)[ _-]?limit|\btoo[ _]many[ _]requests\b|\busage exceeded\b|(?<!disk )\bquota\b|\bout of (?:extra |your )?(?:usage|credits)\b|\binsufficient credits\b/i;
+  /\b(?:hit|reached) your (?![^\n\u00B7]*\bcontext\b)[^\n\u00B7]*\blimit\b|\b(?:usage|rate|session|weekly|hour)[ _-]?limit|\btoo[ _]many[ _]requests\b|\busage exceeded\b|(?<![a-z]|disk[ _])quota(?![a-z])|\bfree messages\b|\bout of (?:extra |your )?(?:usage|credits)\b|\binsufficient credits\b/i;
 
 /** Whether a failure came from the subscription and not from the work. */
 const ranOut = (name: string, who: Who | null, reason: string) => {
@@ -76,6 +76,12 @@ const GO_ON = "You were cut off before you were done. Look at what is there alre
 
 /** What the next model is started with. `left` is the last thread that worked on it, if one did. */
 type TakeOver<A> = (who: { readonly model?: Who }, left: Thread | null, name: string) => ReturnType<typeof Effect.succeed<Options<A>>>;
+export interface More {
+  /** The worktree the work is in, where that is known. */
+  readonly place?: string;
+  /** Says why the work may not go on any more, else null. Asked after a person's answer, which can come days later. */
+  readonly refuse?: (name: string) => ReturnType<typeof Effect.succeed<string | null>>;
+}
 const modelOf = (who: Who | null): { readonly model?: Who } => (who ? { model: who } : {});
 
 /**
@@ -83,7 +89,7 @@ const modelOf = (who: Who | null): { readonly model?: Who } => (who ? { model: w
  * any other failure, or with nobody left, a person says whether to go on: the agent may have been
  * stopped on purpose. It then goes on in its own thread, never beside it.
  */
-const run = Effect.fn(function* <A>(name: string, models: Models, first: Who | null, begin: Options<A>, takeOver: TakeOver<A>) {
+const run = Effect.fn(function* <A>(name: string, models: Models, first: Who | null, begin: Options<A>, takeOver: TakeOver<A>, more: More = {}) {
   let who = first;
   let options = begin;
   let own: Thread | null = begin.thread ?? null;
@@ -108,18 +114,22 @@ const run = Effect.fn(function* <A>(name: string, models: Models, first: Who | n
         continue;
       }
     }
+    const where = `${more.place ? `, in ${more.place}` : ""}${last ? `, in thread ${last.threadId}` : ""}`;
     const answer = yield* ask(`${at}-failed`, {
       title: `An agent stopped before it was done (${at}). Try again?`,
       choices: [AGAIN, LEAVE],
-      data: { why: tried.reason, model: namesOf([who]), thread: last?.threadId ?? null },
+      data: { why: tried.reason, model: namesOf([who]), thread: last?.threadId ?? null, worktree: more.place ?? null },
       timeout: "7 days",
     });
-    if (Option.isNone(answer) || answer.value.choice === LEAVE) return yield* stop(`${at} was not done: ${tried.reason}`);
+    if (Option.isNone(answer) || answer.value.choice === LEAVE) return yield* stop(`${at} was not done${where}: ${tried.reason}`);
+    const refused = more.refuse ? yield* more.refuse(at) : null;
+    if (refused !== null) return yield* stop(`${at} was not done${where}: ${refused}`);
     // By now a subscription may have been renewed.
     others = models.filter((other) => !same(other, who));
-    if (own) {
+    const said = answer.value.reason ? `\n\nThe person who asked for this says: ${answer.value.reason}` : "";
+    if (!own) options = { ...options, brief: `${options.brief}${said}` };
+    else {
       const { returns, timeout, quiet } = options;
-      const said = answer.value.reason ? `\n\nThe person who asked for this says: ${answer.value.reason}` : "";
       // A thread that was being continued may not have got its message.
       const brief = begin.thread && own.threadId === begin.thread.threadId ? `${GO_ON}\n\n${begin.brief}` : GO_ON;
       options = { brief: `${brief}${said}`, thread: own, ...(returns ? { returns } : {}), ...(timeout ? { timeout } : {}), ...(quiet ? { quiet } : {}) };
@@ -141,4 +151,5 @@ export const goOn = <A>(
   models: Models,
   options: Options<A>,
   handover: (who: { readonly model?: Who }) => Options<A>,
-) => run<A>(name, models, from.who, { ...options, thread: from.thread }, (who) => Effect.succeed(handover(who)));
+  more?: More,
+) => run<A>(name, models, from.who, { ...options, thread: from.thread }, (who) => Effect.succeed(handover(who)), more);

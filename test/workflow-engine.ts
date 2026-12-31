@@ -71,7 +71,7 @@ before(async () => {
             if (options.thread) assert.deepEqual(["project", "model", "title", "workspace"].filter((key) => key in options), []);
             const said = ask(name, options);
             const thread = (options.thread as { threadId: string } | undefined) ?? { threadId: `thread-of-${name}` };
-            if (!(said instanceof Error)) return { outcome: "done", value: fit(options.returns, said), thread };
+            if (!(said instanceof Error)) return { outcome: "done", value: options.returns ? fit(options.returns, said) : JSON.stringify(said), thread };
             if (said.message.startsWith("the agent could not be started")) return { outcome: "failed", reason: said.message };
             return { outcome: "failed", reason: said.message.startsWith("the agent") ? said.message : `the agent's turn was cut short: failed: ${said.message}`, thread };
           }),

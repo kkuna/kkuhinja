@@ -43,6 +43,21 @@ workflow(
     // A named reviewer is only replaced by someone who was named as well.
     const reviewers = (builders: Models): Models =>
       payload.reviewer && !payload.fallback?.length ? [payload.reviewer] : reviewersOf(payload.reviewer, models, builders);
+    /** The brief and the files as they are now, to hold against what was approved. */
+    const current = (label: string, place: string) =>
+      Effect.gen(function* () {
+        const brief = yield* step(
+          `${label}brief-now`,
+          { returns: Schema.NullOr(Schema.String) },
+          kk(folder, ["preflight", isTicket(task) ? task : repo, "--repo", repo, "--no-fetch", ...packArgs(pack)], briefId),
+        );
+        const files = yield* step(
+          `${label}files-now`,
+          { returns: Schema.Struct({ tree: Schema.String, verified: Schema.Boolean }) },
+          kk(place, ["receipt", repo, ...packArgs(pack)], (data) => ({ tree: String(data.repos[0].tree), verified: data.verified === true })),
+        );
+        return { brief, ...files };
+      });
     yield* title(`Deliver ${repo}: ${task}`);
     // Without anyone to build or to review there is no point in starting.
     for (const [name, who] of [["limits", models], ["reviewer-limits", reviewers([model ?? null])]] as const) {
@@ -89,22 +104,13 @@ workflow(
             why = `The person who asked for this sent it back${answer.value.reason ? `: ${answer.value.reason}` : ". They gave no reason, so reread what was asked and the reviewer's notes."}${points.length > 0 ? `\n\nThe reviewer noted:\n\n${points.join("\n\n")}` : ""}`;
           } else {
             // The answer may come days later. It was about this brief and these files.
-            const now = yield* step(
-              `${label}brief-now`,
-              { returns: Schema.NullOr(Schema.String) },
-              kk(folder, ["preflight", isTicket(task) ? task : repo, "--repo", repo, "--no-fetch", ...packArgs(pack)], briefId),
-            );
-            const files = yield* step(
-              `${label}files-now`,
-              { returns: Schema.Struct({ tree: Schema.String, verified: Schema.Boolean }) },
-              kk(place, ["receipt", repo, ...packArgs(pack)], (data) => ({ tree: String(data.repos[0].tree), verified: data.verified === true })),
-            );
-            if (now !== found.brief) {
+            const now = yield* current(label, place);
+            if (now.brief !== found.brief) {
               // Only what was asked is new: the worktree still starts where it did.
               const { briefing, brief } = yield* prepare(options, `${label}new-`);
               start = { ...start, briefing, brief };
               why = `The brief changed after your work was reviewed. Make the change match it as it is now.\n\n${start.briefing}`;
-            } else if (files.tree !== found.tree || !files.verified) {
+            } else if (now.tree !== found.tree || !now.verified) {
               // Edited since: whoever did it, it needs checks and a review of its own.
               continue;
             } else {
@@ -120,7 +126,11 @@ workflow(
                     : "Do not push anything.",
                   "Return the full id of the commit, and the pull request's address or null.",
                 ].join("\n"),
-              });
+              }, (name) =>
+                Effect.map(current(`${name}-`, place), (then) =>
+                  then.brief === found.brief && then.tree === found.tree && then.verified ? null : "the brief or the files changed after they were approved, so the approval no longer counts",
+                ),
+              );
               const { pullRequest } = sent.value;
               const commit = sent.value.commit.trim().toLowerCase();
               const committed = yield* step(

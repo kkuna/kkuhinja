@@ -1,7 +1,7 @@
 // The building half of kk-implement and kk-deliver: brief an agent from the pack, check its work with
 // the repo's real commands, and send failures back to it.
 import { realpathSync } from "node:fs";
-import { goOn, type Models, placeOf, start as startAgent, type Who } from "./agents.ts";
+import { goOn, type Models, type More, placeOf, start as startAgent, type Who } from "./agents.ts";
 import { briefId, isTicket, kk, packArgs } from "./kk.ts";
 
 const { step } = T3;
@@ -122,6 +122,7 @@ export const carryOn = <A>(
   work: Work,
   path: string,
   asked: { readonly timeout: string; readonly returns: Codec<A>; readonly brief: string },
+  refuse?: More["refuse"],
 ) =>
   goOn<A>(name, work, options.models, asked, (who) => ({
     ...asked,
@@ -136,7 +137,7 @@ export const carryOn = <A>(
       `It may have begun on what is asked below, so look at the files, the last commits and any pull request first, and do nothing twice. What it said when it was last done: ${work.value.summary}`,
       asked.brief,
     ),
-  }));
+  }), { place: path, ...(refuse ? { refuse } : {}) });
 
 /** Sends the builder back to its own work, in the worktree it already has. */
 export const rework = (name: string, options: BuildOptions, start: typeof Start.Type, work: Work, path: string, why: string) =>
