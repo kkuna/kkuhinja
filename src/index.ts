@@ -7,6 +7,7 @@ export { decide, recall, recallDecisions, staleDecisions, vote } from "./memory.
 export { findPackRoot, loadPack, openPack } from "./pack.ts";
 export { checkPollution } from "./pollution.ts";
 export { preflight, type PreflightData, type PreflightOptions } from "./preflight.ts";
+export { receipt, type ReceiptOptions } from "./receipt.ts";
 export { gather, renderStatusHtml } from "./status-html.ts";
 export type * from "./types.ts";
 export { Refusal } from "./util.ts";

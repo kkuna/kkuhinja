@@ -82,10 +82,10 @@ const gaps = (start: typeof Start.Type, review: typeof Review.Type, heads: reado
   ];
 };
 
-const render = (payload: typeof Payload.Type, review: typeof Review.Type, verdict: string, refused: readonly string[]): string =>
+const render = (payload: typeof Payload.Type, review: typeof Review.Type, verdict: string, refused: readonly string[], checks: string): string =>
   [
     `# ${payload.repo} ${payload.change}${payload.task ? ` (${payload.task})` : ""}\n`,
-    `- **Verdict:** ${verdict}\n- **Reviewed:** \`${review.head}\` against \`${review.base}\`\n- **Verified:** by reading; this review ran no checks\n`,
+    `- **Verdict:** ${verdict}\n- **Reviewed:** \`${review.head}\` against \`${review.base}\`\n- **Checks:** ${checks}\n`,
     ...(refused.length > 0 ? [section("Why the reviewer's approval does not count", refused.map((line) => `- ${line}`))] : []),
     `## Acceptance criteria\n\n| AC | Holds | Evidence |\n|---|---|---|\n${review.criteria.map((entry) => `| ${cell(entry.id)} | ${cell(entry.holds)} | ${cell(entry.evidence)} |`).join("\n")}\n`,
     section(
@@ -104,7 +104,7 @@ const fileName = (...parts: (string | undefined)[]): string =>
 
 workflow(
   "kk-review",
-  { version: 2, payload: Payload },
+  { version: 3, payload: Payload },
   Effect.fn(function* (payload, run) {
     const { repo, folder, change, task, pack } = payload;
     yield* title(`Review ${repo}: ${change}`);
@@ -142,6 +142,18 @@ workflow(
         return heads?.find((head) => head.startsWith(named)) ?? (await commitOf(start.checkout, named));
       }),
     );
+    // The review itself only reads. Whether these very contents passed the repo's checks is kk's to say.
+    const checked = yield* step(
+      "receipt",
+      { returns: Schema.Struct({ verified: Schema.Boolean, reason: Schema.String }) },
+      reviewed === null
+        ? Effect.succeed({ verified: false, reason: "the commit is not known" })
+        : kk(start.checkout, ["receipt", repo, "--commit", reviewed, ...packArgs(pack)], (data) => ({
+            verified: data.verified === true,
+            reason: String(data.repos[0].reason),
+          })),
+    );
+    const checks = `${checked.verified ? "passed" : "not shown to pass"}: ${checked.reason}`;
     const refused = review.value.verdict === "approve" ? gaps(start, review.value, heads, reviewed, change) : [];
     const verdict = refused.length > 0 ? "needs discussion" : review.value.verdict;
     const file = yield* step(
@@ -157,12 +169,12 @@ workflow(
           }
           // The run's id keeps a second review of the same change from replacing the first.
           const target = path.join(folderOfReviews, `${fileName(repo, change, task, run.id.slice(-8))}.md`);
-          await writeFile(target, render(payload, review.value, verdict, refused));
+          await writeFile(target, render(payload, review.value, verdict, refused, checks));
           return target;
         },
         catch: (cause) => new Error(`could not write the review: ${String(cause)}`),
       }),
     );
-    return { verdict, refused, head: reviewed, findings: review.value.findings.length, file };
+    return { verdict, refused, head: reviewed, checksPassed: checked.verified, findings: review.value.findings.length, file };
   }),
 );

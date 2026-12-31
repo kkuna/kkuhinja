@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { checkAllParity, checkPins, describePin } from "./contracts.ts";
 import { type Changed, changedFiles, changes, cleanEnv, editedFiles, git, ignoredFiles, repoStatus, sha256File } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
-import { readTarget } from "./preflight.ts";
+import { readTarget, type Target } from "./preflight.ts";
+import { baseOf, fingerprint, saveReceipts, type Receipt } from "./receipts.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
 import { isRecord, matchesAny, plural, readText, Refusal, resolveInside, shellQuote, stripAnsi, tilde, visible } from "./util.ts";
 
@@ -229,6 +231,15 @@ const judgesAmong = (edited: string[], touched: string[], ignored: string[], rep
 const asksWhatChanged = (check: Check, fast: boolean): boolean =>
   check.mode !== (fast ? "full" : "fast") &&
   (check.when !== undefined || check.fail_on === "changed-files" || /\{files\}|\{base_ref\}/.test(check.run));
+/** With or without --fast. */
+export const asksAtAll = (repo: Repo): boolean => checksOf(repo).some((check) => asksWhatChanged(check, true) || asksWhatChanged(check, false));
+
+/** Everything in the pack that decides what the repo's checks do. */
+export const checksDigest = (repo: Repo): string =>
+  createHash("sha256")
+    .update(JSON.stringify([repo.config.subdir ?? null, repo.config.stack ?? null, repo.config.verify?.env ?? null, checksOf(repo)]))
+    .digest("hex");
+
 const NOTHING: Changed = { base: "HEAD", files: [], touched: [] };
 
 const runCheck = async (
@@ -331,6 +342,24 @@ const touched = async (pack: Pack): Promise<Repo[]> => {
   return found.flat();
 };
 
+/** The repos a target is about, or those with changes when it names none. */
+export const reposToCheck = async (pack: Pack, name: string | undefined, ids: string[] | undefined): Promise<Target> => {
+  const target = readTarget(pack, name, ids);
+  if (target.repos.length > 0) return target;
+  if (target.task) {
+    const unknown = target.brief?.unknownRepos ?? [];
+    throw new Refusal(
+      unknown.length > 0 ? `the brief of ${target.task} names ${unknown.join(", ")}, which is no repo of ${pack.id}` : `nothing says which repo ${target.task} is about`,
+      `name it with --repo <id>: ${pack.repos.map((repo) => repo.id).join(", ")}`,
+    );
+  }
+  const repos = await touched(pack);
+  if (repos.length === 0) {
+    throw new Refusal("no repo of the pack has a change, so there is nothing to verify", "name a repo or ticket to run its checks anyway");
+  }
+  return { ...target, repos };
+};
+
 export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<Result> => {
   const lines: string[] = [];
   const say = (line: string): void => {
@@ -338,22 +367,8 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
     options.onLine?.(line);
   };
   const fast = options.fast ?? false;
-  const target = readTarget(pack, options.target, options.repos);
-  let repos = target.repos;
-  if (options.cleanlinessOnly) repos = [];
-  else if (repos.length === 0) {
-    if (target.task) {
-      const unknown = target.brief?.unknownRepos ?? [];
-      throw new Refusal(
-        unknown.length > 0 ? `the brief of ${target.task} names ${unknown.join(", ")}, which is no repo of ${pack.id}` : `nothing says which repo ${target.task} is about`,
-        `name it with --repo <id>: ${pack.repos.map((repo) => repo.id).join(", ")}`,
-      );
-    }
-    repos = await touched(pack);
-    if (repos.length === 0) {
-      throw new Refusal("no repo of the pack has a change, so there is nothing to verify", "name a repo or ticket to run its checks anyway");
-    }
-  }
+  const target = options.cleanlinessOnly ? readTarget(pack, options.target, options.repos) : await reposToCheck(pack, options.target, options.repos);
+  const repos = options.cleanlinessOnly ? [] : target.repos;
   const stranger = repos.find((repo) => repo.exists && !repo.approved);
   if (repos.length > 0 && (!pack.trusted || stranger)) {
     throw new Refusal(
@@ -389,7 +404,10 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
           return null;
         });
         const [edited, ignored] = await Promise.all([editedFiles(repo.path), ignoredFiles(repo.path)]);
-        return [repo.id, { checks, asks, changed, edited, ignored, before: await snapshot(repo) }] as const;
+        const before = await snapshot(repo);
+        // Named before the checks run: what they change was not what they checked.
+        const [tree, base] = await Promise.all([fingerprint(repo.path).catch((error: Error) => error), asksAtAll(repo) ? baseOf(repo.path) : null]);
+        return [repo.id, { checks, asks, changed, edited, ignored, before, tree, base }] as const;
       }),
     ),
   );
@@ -458,6 +476,46 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   // Per repo: another repo's pass says nothing about one where every check was skipped.
   const unproven = repos.map((repo) => repo.id).filter((id) => !results.some((result) => result.repo === id && (result.state === "pass" || result.state === "fail")));
   const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked === 0 : unproven.length > 0) ? "NOTHING RAN" : "PASS";
+  const receipts: { repo: string; id: number; tree: string }[] = [];
+  const rows = repos.flatMap((repo): Omit<Receipt, "id" | "createdAt">[] => {
+    const plan = plans.get(repo.id);
+    if (!plan || plan.checks.length === 0) return [];
+    if (plan.tree instanceof Error) {
+      say(`WARN no receipt for ${repo.id}: ${plan.tree.message}`);
+      return [];
+    }
+    const own = results.filter((result) => result.repo === repo.id);
+    const files = judges.find((entry) => entry.repo === repo.id);
+    const wrong = own.some((result) => result.state === "fail") || unequal.length + pollution.length > 0;
+    return [{
+      repo: repo.id,
+      path: repo.path,
+      head: plan.before.head,
+      tree: plan.tree,
+      base: plan.base,
+      commands: checksDigest(repo),
+      fast,
+      state: wrong ? "fail" : unproven.includes(repo.id) ? "nothing" : "pass",
+      task: target.task,
+      seconds: Math.round(own.reduce((sum, result) => sum + result.seconds, 0) * 10) / 10,
+      // Without output, which may hold anything.
+      checks: [
+        ...own.map(({ name, state, detail }) => ({ name, state, detail })),
+        ...(files ? [{ name: "what checks it", state: "warn", detail: files.files === null ? "cannot tell whether it was edited" : `edited ${files.files.slice(0, 5).join(", ")}${files.files.length > 5 ? ` and ${files.files.length - 5} more` : ""}` }] : []),
+        ...(unequal.length > 0 ? [{ name: "copies", state: "fail", detail: `${unequal.length} differ` }] : []),
+        ...(pollution.length > 0 ? [{ name: "agent files", state: "fail", detail: `${pollution.length} found` }] : []),
+      ],
+    }];
+  });
+  if (rows.length > 0) {
+    try {
+      const ids = saveReceipts(pack, rows);
+      receipts.push(...rows.map((row, index) => ({ repo: row.repo, id: ids[index]!, tree: row.tree })));
+      say(`${receipts.length === 1 ? "receipt" : "receipts"} ${receipts.map((entry) => `${entry.id} for ${entry.repo}`).join(", ")}`);
+    } catch (error) {
+      say(`WARN no receipt was saved: ${(error as Error).message}`);
+    }
+  }
   const skipped = results.filter((result) => result.state === "skip").length;
   const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0) + judges.length;
   say(
@@ -466,6 +524,6 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   return {
     code: verdict === "PASS" ? 0 : 1,
     text: lines.join("\n"),
-    data: { verdict, fast, revisions, checks: results, unproven, judges, contracts: drifted, unchecked, parity: unequal, pollution },
+    data: { verdict, fast, revisions, checks: results, unproven, judges, receipts, contracts: drifted, unchecked, parity: unequal, pollution },
   };
 };

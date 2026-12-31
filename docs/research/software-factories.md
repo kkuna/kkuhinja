@@ -58,7 +58,7 @@ OpenHands, Paperclip, Multica and gstack are popular and active in the same area
 
 ## What is bad
 
-Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, and CI was added.
+Each of these was reproduced in throwaway repos. They describe `5c96025`; all seven were fixed the same day, CI was added, and `kk receipt` now covers improvement 2.
 
 | # | Problem | Result today | Where |
 |---|---|---|---|

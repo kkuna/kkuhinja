@@ -194,6 +194,20 @@ const commands: Record<string, Command> = {
       return { ...result, text: "" };
     },
   },
+  receipt: {
+    usage: "receipt [ticket-or-repo] [--repo <id>...] [--commit <commit>] [--fast] [--history]",
+    about: "Say whether the code as it is now, or a commit, is what verify passed. Runs no checks. --fast accepts a quick run.",
+    options: { repo: strings, commit: string, fast: boolean, history: boolean },
+    args: 1,
+    run: async ([target], values) =>
+      (await import("./receipt.ts")).receipt(await open(values), {
+        target,
+        repos: texts(values, "repo"),
+        commit: text(values, "commit"),
+        fast: flag(values, "fast"),
+        history: flag(values, "history"),
+      }),
+  },
   doctor: {
     usage: "doctor [--agentlog]",
     about: "Git and gh accounts per repo, machine paths and dead links in the pack, logins.",

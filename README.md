@@ -38,6 +38,7 @@ You talk to your agent as usual. With the skill installed it runs these itself.
 |---|---|
 | `kk preflight AB-12` | Rules, patterns not to copy, contracts, decisions, locks, drift and the brief in `plans/AB-12.md` |
 | `kk verify AB-12` | The repo's own checks on its real commands, then contracts, copies and stray agent files |
+| `kk receipt AB-12` | Whether the code as it is now is what `kk verify` passed, without running anything |
 | `kk decide --title … --body … --cite api:src/auth.py` | A lesson tied to a file, flagged once that file changes. `kk vote <id> confirm` clears the flag |
 | `kk recall "webhook signature"` | Up to four earlier decisions, or nothing when none is relevant |
 | `kk contract pin api:openapi.json` | A warning when a file other repos rely on moves |
@@ -90,6 +91,8 @@ A check is a command, or an object with `run` and any of these:
 
 `kk verify` passes only if at least one check passed in every repo it covers. A tool that is not installed fails, `fail_on` or not. When a change edits existing tests, or edits or adds CI files, tool settings or a script that a check names, the verdict lists them as a `WARN`: a pass is worth less until someone has read that part. It goes by file names, so it points at the usual places and does not prove that nothing else was weakened.
 
+**Receipts.** Every `kk verify` saves what it checked: a fingerprint of the files, the checks and how each ended. `kk receipt` compares that with the files now. Committing the same files keeps a receipt valid. An edit, a new untracked file, a changed check or a newer failure ends it, and so does another merge base when a check looks at what changed. `--commit <commit>` asks about a commit, and `--history` lists earlier runs. Files git ignores, installed dependencies included, are not part of the fingerprint. A receipt catches stale results, not someone who forges one.
+
 In the string form, a check's name decides when it runs. `build…`, `cdk_check…` and `e2e…` are left out of `--fast`. If there is a `test_changed` or `contract_test`, `--fast` runs that and a full run uses `test` or `test_all`.
 
 Three files are merged, later ones winning:
@@ -125,7 +128,7 @@ In a later file, `null` removes a check.
 - `kk setup --wire-t3` prints the command that adds a pack and its repos as one T3 project. Add `--apply` to run it.
 - `kk install-workflows` copies three durable workflows into `~/.t3/workflows`. They need Workflows turned on under Settings, Labs. `kk` never changes T3's settings.
   - `kk-implement` builds one task in its own worktree, runs the real checks and sends failures back twice. It stops if nothing changed.
-  - `kk-review` reviews one change against the pack and saves the verdict in the pack. An approval counts only if the change is named as a pull request, branch, commit or range, the reviewed commit matches it, and every acceptance criterion holds.
+  - `kk-review` reviews one change against the pack and saves the verdict in the pack. An approval counts only if the change is named as a pull request, branch, commit or range, the reviewed commit matches it, and every acceptance criterion holds. It also says whether that commit has a receipt.
   - `kk-drift` looks at every pack on weekday mornings and asks only when something new has drifted.
 - `kk mcp` serves preflight, recall, decide and verify over stdio, for clients without a shell. Agents with a shell should use the command: it costs fewer tokens.
 
@@ -134,7 +137,7 @@ In a later file, `null` removes a check.
 | Path | Holds |
 |---|---|
 | `~/.config/kkuhinja/` | Which packs exist, approvals, account rules, overrides |
-| `~/.local/share/kkuhinja/` | Decisions, one SQLite file per pack, and locks |
+| `~/.local/share/kkuhinja/` | Decisions and receipts, one SQLite file per pack each, and locks |
 
 Decisions stay on your machine. Rules, contracts and briefs are files in the pack, so commit those to share them.
 

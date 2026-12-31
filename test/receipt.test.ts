@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { beforeEach, test } from "node:test";
+import { register } from "../src/init-setup.ts";
+import { loadPack } from "../src/pack.ts";
+import { receipt, type ReceiptOptions } from "../src/receipt.ts";
+import { fingerprint } from "../src/receipts.ts";
+import { verify, type VerifyOptions } from "../src/verify.ts";
+import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
+
+const box = sandbox();
+let n = 0;
+let dir = "";
+const at = (...parts: string[]) => path.join(dir, ...parts);
+const setup = async (checks: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+  write(at("pack"), { "workspace.json": { id: "shop", repos: { api: { path: "../api", stack: "python", verify: checks } }, ...more } });
+  await register(at("pack"));
+};
+const check = async (options: VerifyOptions = {}) => verify(await loadPack(at("pack"), dir), { target: "api", ...options });
+const ask = async (options: ReceiptOptions = {}) => {
+  const result = await receipt(await loadPack(at("pack"), dir), { target: "api", ...options });
+  assert.equal(result.code === 0, (result.data as { verified: boolean }).verified);
+  return result;
+};
+
+beforeEach(() => {
+  dir = path.join(box, `case-${n++}`);
+  process.env.KK_CONFIG_DIR = at("config");
+  process.env.KK_DATA_DIR = at("data");
+  makeRepo(at("api"), { "a.py": "a\n", "b.py": "b\n", "run.sh": "true\n" }, { remote: true });
+});
+
+test("a pass holds for the same contents, committed or not, and for nothing else", async () => {
+  await setup({ test: "true" });
+  assert.match((await ask()).text, /NOT VERIFIED api: never verified/);
+  assert.equal(fs.existsSync(at("data/receipts")), false, "asking creates nothing");
+  write(at("api"), { "a.py": "edited\n", "new.py": "new\n" });
+  assert.match((await check()).text, /^receipt 1 for api$/m);
+  assert.match((await ask()).text, /^VERIFIED api: receipt 1 of/);
+
+  write(at("api"), { "a.py": "edited again\n" });
+  const stale = await ask();
+  assert.equal(stale.code, 1);
+  assert.match(stale.text, /files are not the ones of receipt 1[^]*Run kk verify/);
+  write(at("api"), { "a.py": "edited\n" });
+  assert.equal((await ask()).code, 0, "back to what was checked");
+
+  const head = commit(at("api"), "the same files");
+  assert.equal((await ask()).code, 0);
+  assert.equal((await ask({ commit: head.slice(0, 10) })).code, 0);
+  assert.equal((await ask({ commit: "HEAD~1" })).code, 1);
+  await assert.rejects(ask({ commit: "nope" }), /has no commit nope/);
+  write(at("api"), { "stray.txt": "" });
+  assert.equal((await ask()).code, 1, "an untracked file counts");
+  assert.equal((await ask({ commit: head })).code, 0, "but not for the commit");
+});
+
+test("the fingerprint is the one the commit will have, whatever changed", async () => {
+  const repo = at("api");
+  write(repo, { ".gitattributes": "*.txt text eol=lf\n", "crlf.txt": "one\r\n", "-dash": "x", "new\nline": "x", "it's ü.py": "x", "a.py": "changed" });
+  fs.chmodSync(at("api/run.sh"), 0o755);
+  fs.rmSync(at("api/b.py"));
+  write(repo, { "b.py/inside": "a folder now" });
+  fs.symlinkSync("a.py", at("api/link"));
+  makeRepo(at("api/nested"));
+  sh(repo, "add", "a.py");
+  const before = await fingerprint(repo);
+  const objects = sh(repo, "count-objects");
+  await fingerprint(repo);
+  assert.equal(sh(repo, "count-objects"), objects, "writes nothing into the repo");
+  const head = commit(repo, "all of it");
+  assert.equal(await fingerprint(repo), before);
+  assert.equal(await fingerprint(repo, head), before);
+
+  const seen = new Set([before]);
+  const differs = async (what: string) => {
+    const now = await fingerprint(repo);
+    assert.ok(!seen.has(now), what);
+    seen.add(now);
+  };
+  fs.chmodSync(at("api/run.sh"), 0o644);
+  await differs("mode");
+  fs.rmSync(at("api/link"));
+  fs.symlinkSync("run.sh", at("api/link"));
+  await differs("link");
+  write(repo, { "nested/README.md": "edited" });
+  await differs("inside a nested repo");
+  write(repo, { "nested/README.md": "edited twice" });
+  await differs("inside a nested repo again");
+  fs.rmSync(at("api/a.py"));
+  await differs("deleted");
+});
+
+test("the newest run decides, and a quick one does not stand in for a full one", async () => {
+  await setup({ test: "test ! -e ../fail", build: "true" });
+  await check({ fast: true });
+  assert.match((await ask()).text, /only checked with --fast/);
+  assert.equal((await ask({ fast: true })).code, 0);
+  await check();
+  assert.equal((await ask()).code, 0);
+  write(dir, { fail: "" });
+  await check({ fast: true });
+  assert.match((await ask()).text, /it failed test, receipt 3/);
+  fs.rmSync(at("fail"));
+  await check({ fast: true });
+  assert.equal((await ask()).code, 1, "a quick pass does not undo it for the full suite");
+  await check();
+  assert.equal((await ask()).code, 0);
+  const history = kk(at("api"), ["receipt", "--history"]).out.trim().split("\n");
+  assert.deepEqual(history.map((line) => line.split(" ")[0]), ["PASS", "PASS", "FAIL", "PASS", "PASS"]);
+});
+
+test("other checks, another base or nothing run is not verified", async () => {
+  await setup({ lint: { run: "true", when: ["*.md"] }, test: "true" });
+  write(at("api"), { "a.py": "x" });
+  await check();
+  assert.equal((await ask()).code, 0);
+  await setup({ lint: { run: "true", when: ["*.md"] }, test: "echo other" });
+  assert.match((await ask()).text, /configured differently/);
+  await check();
+  commit(at("api"), "work");
+  assert.equal((await ask()).code, 0);
+  sh(at("api"), "update-ref", "refs/remotes/origin/main", "HEAD");
+  assert.match((await ask()).text, /another base/);
+  await setup({ lint: { run: "true", when: ["*.md"] } });
+  await check();
+  assert.match((await ask()).text, /no check passed/);
+});
+
+test("what the checks changed was not what they checked", async () => {
+  await setup({ test: "echo formatted > a.py" });
+  await check();
+  assert.match((await ask()).text, /NOT VERIFIED api: its files are not the ones of receipt 1[^\n]*the checks changed a\.py/);
+  await check();
+  assert.equal((await ask()).code, 0);
+});
+
+test("agent files and unequal copies count as they are now, and warnings are kept", async () => {
+  await setup({ test: "sh run.sh" }, { client_clean: true, parity: [{ name: "same", source: { repo: "api", file: "a.py" }, copies: [{ repo: "web", file: "a.py" }] }] });
+  makeRepo(at("web"), { "a.py": "a\n" });
+  write(at("pack"), { "workspace.json": { ...JSON.parse(fs.readFileSync(at("pack/workspace.json"), "utf8")), repos: { api: { path: "../api", verify: { test: "sh run.sh" } }, web: { path: "../web" } } } });
+  await register(at("pack"));
+  write(at("api"), { "run.sh": "true # edited\n" });
+  assert.equal((await check()).code, 0);
+  assert.match((await ask()).text, /^VERIFIED[^]*WARN what checks it: edited run\.sh/);
+  write(at("web"), { "a.py": "moved\n" });
+  assert.match((await ask()).text, /^VERIFIED[^]*FAIL same: /);
+  assert.equal((await ask()).code, 1);
+  await check();
+  write(at("web"), { "a.py": "a\n" });
+  assert.match((await ask()).text, /it failed copies/);
+});
+
+test("a receipt that cannot be saved does not hide the result", async () => {
+  await setup({ test: "echo secret-output; false" });
+  write(at("data"), { receipts: "a file in the way" });
+  const result = await check();
+  assert.equal(result.code, 1);
+  assert.match(result.text, /WARN no receipt was saved/);
+  fs.rmSync(at("data/receipts"));
+  await check();
+  assert.ok(!fs.readFileSync(at("data/receipts/shop.sqlite")).includes("secret-output"), "output is not kept");
+});

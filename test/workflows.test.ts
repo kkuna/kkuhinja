@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { register } from "../src/init-setup.ts";
 import { installWorkflows } from "../src/install.ts";
-import { commit, makeRepo, sandbox, sh, write } from "./helpers.ts";
+import { commit, kk, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
 const api = path.join(box, "api");
@@ -110,6 +110,7 @@ test("implement briefs from the pack, sends failures back, and passes once fixed
   };
   const result = await start("kk-implement", { repo: "api", task: "Make it better", folder: api });
   assert.equal(result.summary, "done");
+  assert.equal(typeof result.receipt, "number");
   assert.deepEqual(calls.map((call) => call.name), ["implement", "fix-1"]);
   assert.match(calls[0]!.brief, /B-01 Rule/);
   assert.deepEqual(calls[0]!.workspace, { type: "worktree", baseRef: "origin/main", startFromOrigin: true });
@@ -178,7 +179,8 @@ test("implement does not accept a fix made in another worktree", async () => {
 test("an approval counts only for a known commit with every criterion held", async () => {
   write(pack, { "plans/feature.md": "# Feature\n\n- **Primary Repo(s):** `api`\n\n## Acceptance Criteria\n\n- **AC-1:** one, unlike AC-7\n- **AC-2:** two\n" });
   const tree = worktree("feature");
-  write(tree, { "a.py": "two\n" });
+  // Contents no other test verified: a receipt goes by what the files hold.
+  write(tree, { "a.py": "feature\n" });
   const head = commit(tree, "feature");
   const main = sh(api, "rev-parse", "HEAD");
   const both = [{ id: "AC-1", holds: "yes", evidence: "a" }, { id: "AC-2: two", holds: "yes", evidence: "b" }];
@@ -189,7 +191,12 @@ test("an approval counts only for a known commit with every criterion held", asy
     return start("kk-review", { repo: "api", folder: api, change, task: "feature" });
   };
   const good = await review({});
-  assert.deepEqual([good.verdict, good.refused, good.head], ["approve", [], head]);
+  assert.deepEqual([good.verdict, good.refused, good.head, good.checksPassed], ["approve", [], head, false]);
+  assert.match(fs.readFileSync(good.file, "utf8"), /not shown to pass: /);
+  assert.equal(kk(tree, ["verify", "api"]).code, 0);
+  const passed = await review({});
+  assert.equal(passed.checksPassed, true);
+  assert.match(fs.readFileSync(passed.file, "utf8"), /\*\*Checks:\*\* passed: receipt \d+/);
   assert.ok(calls[0]!.brief.includes(head));
   assert.equal((await review({ head: head.slice(0, 10) }, "main..feature")).verdict, "approve");
   assert.match((await review({}, "the thing I pushed")).refused.join(), /names no commit/);
