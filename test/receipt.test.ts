@@ -207,7 +207,7 @@ test("a review kept in the repo's own pack does not end the receipt", async () =
   commit(at("api"), "with the review");
   assert.equal(changed(), false);
   assert.equal(own("receipt", "api", "--commit", "HEAD").code, 0);
-  for (const file of [".kkuhinja/reviews/run.sh", ".kkuhinja/rules.md", "reviews/one.md"]) {
+  for (const file of [".kkuhinja/reviews/run.sh", ".kkuhinja/reviews/AGENTS.md", ".kkuhinja/reviews/deeper/one.md", ".kkuhinja/rules.md", "reviews/one.md"]) {
     write(at("api"), { [file]: "x" });
     assert.equal(own("receipt", "api").code, 1, file);
     assert.equal(changed(), true, file);
