@@ -29,7 +29,7 @@ const Checked = Schema.Struct({
   changed: Schema.NullOr(Schema.Number),
   /** Tests, CI and settings the change edited: they decide what a pass is worth. Null when unknown. */
   editedChecks: Schema.NullOr(Schema.Array(Schema.String)),
-  /** kk's receipt for exactly these contents. Null when it could not save one. */
+  /** kk's receipt for exactly these contents. Null when it has none that counts. */
   receipt: Schema.NullOr(Schema.Number),
   failures: Schema.Array(Schema.String),
 });
@@ -95,7 +95,7 @@ workflow(
             path,
             changed: data.revisions[0].changed as number | null,
             editedChecks: data.judges.some((entry: any) => entry.files === null) ? null : (data.judges.flatMap((entry: any) => entry.files.map(String)) as string[]),
-            receipt: (data.receipts[0]?.id ?? null) as number | null,
+            receipt: (data.receipts[0]?.state === "pass" ? data.receipts[0].id : null) as number | null,
             failures: [
               ...data.checks.filter((check: any) => check.state === "fail").map((check: any) => `${check.name}: ${check.detail}\n${check.digest.join("\n")}`),
               ...data.parity.map((copy: any) => `${copy.copy} ${copy.detail}`),

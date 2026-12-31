@@ -191,13 +191,24 @@ test("an approval counts only for a known commit with every criterion held", asy
     return start("kk-review", { repo: "api", folder: api, change, task: "feature" });
   };
   const good = await review({});
-  assert.deepEqual([good.verdict, good.refused, good.head, good.checksPassed], ["approve", [], head, false]);
+  assert.deepEqual([good.verdict, good.refused, good.head, good.checks.passed], ["approve", [], head, false]);
   assert.match(fs.readFileSync(good.file, "utf8"), /not shown to pass: /);
   assert.equal(kk(tree, ["verify", "api"]).code, 0);
   const passed = await review({});
-  assert.equal(passed.checksPassed, true);
+  assert.deepEqual(passed.checks, { passed: true, warnings: [] });
   assert.match(fs.readFileSync(passed.file, "utf8"), /\*\*Checks:\*\* passed: receipt \d+/);
   assert.ok(calls[0]!.brief.includes(head));
+  write(tree, { "tests/test_a.py": "x\n" });
+  sh(tree, "add", "-A");
+  sh(tree, "update-ref", "refs/remotes/origin/main", commit(tree, "a test"));
+  write(tree, { "tests/test_a.py": "weaker\n" });
+  const weaker = commit(tree, "weaker");
+  assert.equal(kk(tree, ["verify", "api"]).code, 0);
+  const warned = await review({ head: weaker });
+  assert.deepEqual(warned.checks, { passed: true, warnings: ["what checks it: edited tests/test_a.py"] });
+  assert.match(fs.readFileSync(warned.file, "utf8"), /passed: .*Warnings: what checks it/);
+  sh(tree, "reset", "-q", "--hard", head);
+  sh(tree, "update-ref", "refs/remotes/origin/main", main);
   assert.equal((await review({ head: head.slice(0, 10) }, "main..feature")).verdict, "approve");
   assert.match((await review({}, "the thing I pushed")).refused.join(), /names no commit/);
   const cases: [object, RegExp][] = [

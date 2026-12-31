@@ -104,7 +104,7 @@ const fileName = (...parts: (string | undefined)[]): string =>
 
 workflow(
   "kk-review",
-  { version: 3, payload: Payload },
+  { version: 4, payload: Payload },
   Effect.fn(function* (payload, run) {
     const { repo, folder, change, task, pack } = payload;
     yield* title(`Review ${repo}: ${change}`);
@@ -145,15 +145,17 @@ workflow(
     // The review itself only reads. Whether these very contents passed the repo's checks is kk's to say.
     const checked = yield* step(
       "receipt",
-      { returns: Schema.Struct({ verified: Schema.Boolean, reason: Schema.String }) },
+      { returns: Schema.Struct({ verified: Schema.Boolean, reason: Schema.String, warnings: Schema.Array(Schema.String) }) },
       reviewed === null
-        ? Effect.succeed({ verified: false, reason: "the commit is not known" })
+        ? Effect.succeed({ verified: false, reason: "the commit is not known", warnings: [] })
         : kk(start.checkout, ["receipt", repo, "--commit", reviewed, ...packArgs(pack)], (data) => ({
             verified: data.verified === true,
             reason: String(data.repos[0].reason),
+            // A pass by tests the change itself edited is a weaker one.
+            warnings: (data.repos[0].receipt?.checks ?? []).filter((check: any) => check.state === "warn").map((check: any) => `${check.name}: ${check.detail}`) as string[],
           })),
     );
-    const checks = `${checked.verified ? "passed" : "not shown to pass"}: ${checked.reason}`;
+    const checks = `${checked.verified ? "passed" : "not shown to pass"}: ${checked.reason}${checked.verified && checked.warnings.length > 0 ? `. Warnings: ${checked.warnings.map(cell).join("; ")}` : ""}`;
     const refused = review.value.verdict === "approve" ? gaps(start, review.value, heads, reviewed, change) : [];
     const verdict = refused.length > 0 ? "needs discussion" : review.value.verdict;
     const file = yield* step(
@@ -175,6 +177,6 @@ workflow(
         catch: (cause) => new Error(`could not write the review: ${String(cause)}`),
       }),
     );
-    return { verdict, refused, head: reviewed, checksPassed: checked.verified, findings: review.value.findings.length, file };
+    return { verdict, refused, head: reviewed, checks: { passed: checked.verified, warnings: checked.warnings }, findings: review.value.findings.length, file };
   }),
 );

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDatabase, transaction } from "./db.ts";
-import { changes, defaultRef, git } from "./git.ts";
+import { changes, defaultRef, git, sha256File } from "./git.ts";
 import type { Pack } from "./types.ts";
 import { dataDir } from "./util.ts";
 
@@ -17,9 +17,38 @@ const must = async (repo: string, args: string[]): Promise<string> => {
   return ran.out;
 };
 
+/** Files git was told not to look at (assume-unchanged, skip-worktree), so status is silent on them. */
+const unwatched = async (repo: string): Promise<string[]> =>
+  (await must(repo, ["ls-files", "-v", "-z"]))
+    .split("\0")
+    // A sparse checkout leaves files out on purpose; those are as they are in HEAD.
+    .filter((line) => /^[a-z] /.test(line) || (/^S /.test(line) && fs.lstatSync(path.join(repo, line.slice(2)), { throwIfNoEntry: false })))
+    .map((line) => line.slice(2));
+
+/**
+ * The files of a repo that lies in this one without belonging to it. Read here rather than by git,
+ * which would run the filters that repo's own config names.
+ */
+const strangerIn = async (root: string): Promise<string> => {
+  const hash = createHash("sha256").update((await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).out);
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if ([".git", "node_modules", ".venv"].includes(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else {
+        const held = entry.isSymbolicLink() ? fs.readlinkSync(full) : entry.isFile() ? sha256File(full) : null;
+        hash.update(`${path.relative(root, full)}\0${fs.lstatSync(full).mode}\0${held}\0`);
+      }
+    }
+  };
+  walk(root);
+  return hash.digest("hex");
+};
+
 /** What git would record for the files on disk that differ from HEAD. Writes no objects. */
 const overlay = async (repo: string, entries: Map<string, string>): Promise<void> => {
-  const paths = [...new Set((await changes(repo)).map((change) => change.path.replace(/\/$/, "")))];
+  const paths = [...new Set([...(await changes(repo, "--ignore-submodules=none")).map((change) => change.path.replace(/\/$/, "")), ...(await unwatched(repo))])];
   if (paths.length === 0) return;
   const [mode, format] = await Promise.all([git(repo, ["config", "--type=bool", "core.fileMode"]), git(repo, ["rev-parse", "--show-object-format"])]);
   const files: { file: string; mode: string }[] = [];
@@ -30,9 +59,15 @@ const overlay = async (repo: string, entries: Map<string, string>): Promise<void
       const target = fs.readlinkSync(full, { encoding: "buffer" });
       entries.set(file, `120000 ${createHash(format.out === "sha256" ? "sha256" : "sha1").update(`blob ${target.length}\0`).update(target).digest("hex")}`);
     } else if (stat?.isDirectory() && fs.existsSync(path.join(full, ".git"))) {
+      if (!(await git(repo, ["ls-files", "--stage", "--", `:(literal)${file}`])).out.startsWith("160000 ")) {
+        entries.set(file, `stranger ${await strangerIn(full)}`);
+        continue;
+      }
+      // A submodule. The status of this repo has just looked into it in the same way.
       const head = await git(full, ["rev-parse", "--verify", "--quiet", "HEAD"]);
-      const clean = head.ok && (await changes(full)).length === 0;
-      entries.set(file, `160000 ${clean ? head.out : `edited ${await fingerprint(full)}`}`);
+      const now = await fingerprint(full);
+      const clean = head.ok && now === (await fingerprint(full, head.out));
+      entries.set(file, `160000 ${clean ? head.out : `edited ${now}`}`);
     } else if (stat?.isFile()) {
       const before = entries.get(file)?.slice(0, 6);
       const executable = mode.out === "false" ? before === "100755" : (stat.mode & 0o100) !== 0;
@@ -87,7 +122,8 @@ export interface Receipt {
   /** Digest of the repo's checks. */
   commands: string;
   fast: boolean;
-  state: "pass" | "fail" | "nothing";
+  /** `moved`: the files changed while the checks ran, so nobody knows which ones were checked. */
+  state: "pass" | "fail" | "nothing" | "moved";
   task: string | null;
   seconds: number;
   checks: { name: string; state: string; detail: string }[];

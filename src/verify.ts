@@ -476,7 +476,8 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   // Per repo: another repo's pass says nothing about one where every check was skipped.
   const unproven = repos.map((repo) => repo.id).filter((id) => !results.some((result) => result.repo === id && (result.state === "pass" || result.state === "fail")));
   const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked === 0 : unproven.length > 0) ? "NOTHING RAN" : "PASS";
-  const receipts: { repo: string; id: number; tree: string }[] = [];
+  const receipts: { repo: string; id: number; tree: string; state: Receipt["state"] }[] = [];
+  const after = new Map(await Promise.all([...plans.keys()].map(async (id) => [id, await fingerprint(pack.repos.find((repo) => repo.id === id)!.path).catch(() => null)] as const)));
   const rows = repos.flatMap((repo): Omit<Receipt, "id" | "createdAt">[] => {
     const plan = plans.get(repo.id);
     if (!plan || plan.checks.length === 0) return [];
@@ -495,7 +496,7 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       base: plan.base,
       commands: checksDigest(repo),
       fast,
-      state: wrong ? "fail" : unproven.includes(repo.id) ? "nothing" : "pass",
+      state: wrong ? "fail" : unproven.includes(repo.id) ? "nothing" : after.get(repo.id) !== plan.tree ? "moved" : "pass",
       task: target.task,
       seconds: Math.round(own.reduce((sum, result) => sum + result.seconds, 0) * 10) / 10,
       // Without output, which may hold anything.
@@ -510,8 +511,8 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   if (rows.length > 0) {
     try {
       const ids = saveReceipts(pack, rows);
-      receipts.push(...rows.map((row, index) => ({ repo: row.repo, id: ids[index]!, tree: row.tree })));
-      say(`${receipts.length === 1 ? "receipt" : "receipts"} ${receipts.map((entry) => `${entry.id} for ${entry.repo}`).join(", ")}`);
+      receipts.push(...rows.map((row, index) => ({ repo: row.repo, id: ids[index]!, tree: row.tree, state: row.state })));
+      say(`${receipts.length === 1 ? "receipt" : "receipts"} ${receipts.map((entry) => `${entry.id} for ${entry.repo}${entry.state === "moved" ? ", which does not count: the files changed while the checks ran" : ""}`).join(", ")}`);
     } catch (error) {
       say(`WARN no receipt was saved: ${(error as Error).message}`);
     }

@@ -63,7 +63,8 @@ test("the fingerprint is the one the commit will have, whatever changed", async 
   fs.rmSync(at("api/b.py"));
   write(repo, { "b.py/inside": "a folder now" });
   fs.symlinkSync("a.py", at("api/link"));
-  makeRepo(at("api/nested"));
+  const nested = makeRepo(at("sub"));
+  sh(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nested, "nested");
   sh(repo, "add", "a.py");
   const before = await fingerprint(repo);
   const objects = sh(repo, "count-objects");
@@ -129,6 +130,11 @@ test("other checks, another base or nothing run is not verified", async () => {
 });
 
 test("what the checks changed was not what they checked", async () => {
+  await setup({ test: "echo junk > junk.txt" });
+  assert.match((await check()).text, /receipt 1 for api, which does not count/);
+  fs.rmSync(at("api/junk.txt"));
+  assert.match((await ask()).text, /its files changed while the checks ran, receipt 1/);
+  fs.rmSync(at("data"), { recursive: true });
   await setup({ test: "echo formatted > a.py" });
   await check();
   assert.match((await ask()).text, /NOT VERIFIED api: its files are not the ones of receipt 1[^\n]*the checks changed a\.py/);
@@ -150,6 +156,35 @@ test("agent files and unequal copies count as they are now, and warnings are kep
   await check();
   write(at("web"), { "a.py": "a\n" });
   assert.match((await ask()).text, /it failed copies/);
+});
+
+test("edits git was told to ignore are seen", async () => {
+  await setup({ test: "true" });
+  await check();
+  for (const hide of ["assume-unchanged", "skip-worktree"]) {
+    sh(at("api"), "update-index", `--${hide}`, "a.py");
+    assert.equal((await ask()).code, 0, hide);
+    write(at("api"), { "a.py": "hidden edit\n" });
+    assert.equal(sh(at("api"), "status", "--porcelain"), "");
+    assert.equal((await ask()).code, 1, hide);
+    write(at("api"), { "a.py": "a\n" });
+    sh(at("api"), "update-index", `--no-${hide}`, "a.py");
+  }
+  sh(at("api"), "update-index", "--skip-worktree", "b.py");
+  fs.rmSync(at("api/b.py"));
+  assert.equal((await ask()).code, 0, "a sparse checkout");
+});
+
+test("a repo lying in the checkout is read without running what its config names", async () => {
+  await setup({ test: "true" });
+  const other = makeRepo(at("api/other"), { ".gitattributes": "* filter=evil\n", "x.txt": "x" });
+  sh(other, "config", "filter.evil.clean", `touch ${at("ran")}; cat`);
+  write(other, { "x.txt": "edited" });
+  await check();
+  assert.equal((await ask()).code, 0);
+  write(other, { "x.txt": "edited again" });
+  assert.equal((await ask()).code, 1);
+  assert.equal(fs.existsSync(at("ran")), false);
 });
 
 test("a receipt that cannot be saved does not hide the result", async () => {

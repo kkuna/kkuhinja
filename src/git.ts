@@ -110,8 +110,8 @@ export interface FileChange {
 }
 
 /** Every uncommitted change, untracked files one by one. A rename is a deletion and an addition. */
-export const changes = async (repo: string): Promise<FileChange[]> => {
-  const status = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 30_000);
+export const changes = async (repo: string, ...more: string[]): Promise<FileChange[]> => {
+  const status = await git(repo, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", ...more], 30_000);
   if (!status.ok) throw new Error(`git status failed in ${repo}: ${status.err}`);
   return status.out
     .split("\0")

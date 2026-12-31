@@ -54,6 +54,7 @@ const look = async (pack: Pack, repo: Repo, options: ReceiptOptions): Promise<An
   if (!newest) return answer(false, `only checked with --fast, ${about(exact[0]!)}`, exact[0]!);
   if (newest.state === "pass") return answer(true, about(newest), newest);
   const failed = newest.checks.filter((check) => check.state === "fail").map((check) => check.name);
+  if (newest.state === "moved") return answer(false, `its files changed while the checks ran, ${about(newest)}`, newest);
   return answer(false, newest.state === "nothing" ? `no check passed, ${about(newest)}` : `it failed${failed.length > 0 ? ` ${failed.join(", ")}` : ""}, ${about(newest)}`, newest);
 };
 
