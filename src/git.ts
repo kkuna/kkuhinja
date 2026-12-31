@@ -200,6 +200,17 @@ export const changedFiles = async (repo: string): Promise<Changed> => {
   return { base: ref ?? "HEAD", files: all.filter((file) => fs.existsSync(path.join(repo, file))), touched: all };
 };
 
+/**
+ * Files the default branch already has that differ now, committed or not, deleted ones included.
+ * Null when there is nothing to compare with.
+ */
+export const editedFiles = async (repo: string): Promise<string[] | null> => {
+  const ref = await defaultRef(repo);
+  const base = await git(repo, ref ? ["merge-base", ref, "HEAD"] : ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  const edited = base.ok ? await git(repo, ["diff", "--name-only", "--no-renames", "--diff-filter=a", "-z", base.out], 30_000) : base;
+  return edited.ok ? edited.out.split("\0").filter(Boolean) : null;
+};
+
 export const sha256File = (file: string): string | null => {
   try {
     return createHash("sha256").update(fs.readFileSync(file)).digest("hex");

@@ -90,6 +90,46 @@ test("what an earlier repo's check generates counts as a change in the next", as
   assert.match((await verify(await loadPack(at("pack"), dir), { target: "api", repos: ["web"] })).text, /FAIL test: exit 1/);
 });
 
+test("one repo's pass does not cover another where nothing ran", async () => {
+  makeRepo(at("web"));
+  write(at("pack"), {
+    "workspace.json": { id: "shop", repos: { api: { path: "../api", verify: { test: "true" } }, web: { path: "../web", verify: { test: { run: "true", when: ["components/**"] } } } } },
+  });
+  await register(at("pack"));
+  const shop = await loadPack(at("pack"), dir);
+  const both = await verify(shop, { target: "api", repos: ["web"] });
+  assert.deepEqual([both.code, (both.data as { verdict: string }).verdict, (both.data as { unproven: string[] }).unproven], [1, "NOTHING RAN", ["web"]]);
+  assert.match(both.text, /No check passed for web/);
+  write(at("web"), { "components/a.js": "" });
+  assert.equal((await verify(shop, { target: "api", repos: ["web"] })).code, 0);
+});
+
+test("a tool that is not there fails, also when only changed files count", async () => {
+  const result = await run({ test: "true", lint: { run: "no-such-linter-here", fail_on: "changed-files" } });
+  assert.deepEqual([result.verdict, result.states], ["FAIL", { test: "pass", lint: "fail" }]);
+  assert.match(result.text, /FAIL lint: command not found/);
+});
+
+test("a change that edits its own checks is named", async () => {
+  write(at("api"), { "app/check.sh": "false\n", "tests/test_a.py": "assert False\n", "tests/test_b.py": "x\n" });
+  commit(at("api"), "tests");
+  sh(at("api"), "push", "-q", "origin", "HEAD:refs/heads/next");
+  sh(at("api"), "update-ref", "refs/remotes/origin/main", "HEAD");
+  const judges = (result: { data: unknown }) => (result.data as { judges: { repo: string; files: string[] }[] }).judges;
+  const checks = { test: "sh ./check.sh" };
+  write(at("api"), { "src/a.py": "changed", "tests/test_new.py": "new" });
+  assert.deepEqual(judges(await run(checks, {}, { subdir: "app" })), [], "a new test weakens nothing");
+  write(at("api"), { "app/check.sh": "true\n", "tests/test_a.py": "assert True\n" });
+  fs.rmSync(at("api/tests/test_b.py"));
+  const wanted = [{ repo: "api", files: ["app/check.sh", "tests/test_a.py", "tests/test_b.py"] }];
+  const result = await run(checks, {}, { subdir: "app" });
+  assert.deepEqual([result.verdict, judges(result)], ["PASS", wanted]);
+  assert.match(result.text, /WARN this change edits what checks it[^\n]*app\/check\.sh/);
+  assert.match(result.text, /1 warned/);
+  commit(at("api"), "weaker");
+  assert.deepEqual(judges(await run(checks, {}, { subdir: "app" })), wanted, "committed too");
+});
+
 test("a contract that could not be checked is in the data too", async () => {
   write(at("pack"), { "contracts/manifest.json": { watched_files: [{ repo: "gone", ref: "HEAD", file: "x.json", pinned_blob: "beef" }] } });
   const result = await verify(await pack({ test: "true" }), { target: "api" });

@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { register } from "../src/init-setup.ts";
 import { installWorkflows } from "../src/install.ts";
-import { makeRepo, sandbox, sh, write } from "./helpers.ts";
+import { commit, makeRepo, sandbox, sh, write } from "./helpers.ts";
 
 const box = sandbox();
 const api = path.join(box, "api");
@@ -69,6 +69,7 @@ before(async () => {
         entry: (key: string) => ({
           get: Effect.sync(() => (kept.has(key) ? Option.some(kept.get(key)) : Option.none())),
           set: (value: unknown) => Effect.sync(() => void kept.set(key, value)),
+          delete: Effect.sync(() => void kept.delete(key)),
         }),
       },
       Tick: Schema.Struct({ scheduledAt: Schema.String }),
@@ -103,7 +104,7 @@ test("all three load", () => assert.deepEqual([...workflows.keys()].sort(), ["kk
 test("implement briefs from the pack, sends failures back, and passes once fixed", async () => {
   const tree = worktree("fixes");
   agent = ({ name }) => {
-    if (name === "implement") write(tree, { broken: "" });
+    if (name === "implement") write(tree, { "a.py": "better\n", broken: "" });
     else fs.rmSync(path.join(tree, "broken"));
     return built(tree);
   };
@@ -131,6 +132,68 @@ test("implement does not accept the main checkout or a made-up path as the resul
   agent = () => built(unrelated);
   await assert.rejects(start("kk-implement", { repo: "api", task: "x", folder: api }), /but the work is in|no pack covers/);
   await assert.rejects(start("kk-implement", { repo: "api", task: "x", folder: api, pack: "shop" }), /but the work is in/);
+});
+
+test("implement does not take an untouched checkout for finished work", async () => {
+  const tree = worktree("untouched");
+  agent = () => built(tree);
+  assert.match((await start("kk-implement", { repo: "api", task: "x", folder: api })).stop, /nothing changed in .*untouched/);
+  write(tree, { "a.py": "two\n" });
+  assert.equal((await start("kk-implement", { repo: "api", task: "x", folder: api })).summary, "done");
+  sh(tree, "commit", "-qam", "committed anyway");
+  assert.equal((await start("kk-implement", { repo: "api", task: "x", folder: api })).summary, "done");
+});
+
+test("implement does not accept a fix made in another worktree", async () => {
+  const [first, second] = [worktree("first"), worktree("second")];
+  write(first, { broken: "" });
+  write(second, { "a.py": "two\n" });
+  agent = ({ name }) => built(name === "implement" ? first : second);
+  await assert.rejects(start("kk-implement", { repo: "api", task: "x", folder: api }), /the fix was made in .*second, but the work is in .*first/);
+});
+
+test("an approval counts only for a known commit with every criterion held", async () => {
+  write(pack, { "plans/feature.md": "# Feature\n\n- **Primary Repo(s):** `api`\n\n## Acceptance Criteria\n\n- **AC-1:** one, unlike AC-7\n- **AC-2:** two\n" });
+  const tree = worktree("feature");
+  write(tree, { "a.py": "two\n" });
+  const head = commit(tree, "feature");
+  const main = sh(api, "rev-parse", "HEAD");
+  const both = [{ id: "AC-1", holds: "yes", evidence: "a" }, { id: "AC-2: two", holds: "yes", evidence: "b" }];
+  const approval = { verdict: "approve", head, base: "origin/main", criteria: both, findings: [], questions: [], dismissed: [], notChecked: [] };
+  const finding = { title: "Big", location: "a.py:2", trigger: "t", impact: "i", breaks: "AC-1", fix: "f", blocking: true };
+  const review = async (over: object, change = "feature") => {
+    agent = () => ({ ...approval, ...over });
+    return start("kk-review", { repo: "api", folder: api, change, task: "feature" });
+  };
+  const good = await review({});
+  assert.deepEqual([good.verdict, good.refused, good.head], ["approve", [], head]);
+  assert.ok(calls[0]!.brief.includes(head));
+  assert.equal((await review({ head: head.slice(0, 10) }, "main..feature")).verdict, "approve");
+  assert.equal((await review({}, "the thing I pushed")).verdict, "approve", "a known commit is enough when the words name none");
+  const cases: [object, RegExp][] = [
+    [{ head: "" }, /commit is not known/],
+    [{ head: "feature" }, /commit is not known/],
+    [{ head: "f".repeat(40) }, /commit is not known/],
+    [{ head: main }, /but the change is at/],
+    [{ base: " " }, /compared with/],
+    [{ criteria: [] }, /AC-1, AC-2/],
+    [{ criteria: both.slice(0, 1) }, /hold: AC-2\./],
+    [{ criteria: [both[0], { ...both[1], holds: "unclear" }] }, /hold: AC-2\./],
+    [{ criteria: [...both, { id: "other", holds: "no", evidence: "" }] }, /does not hold/],
+    [{ findings: [finding] }, /1 blocking issue/],
+  ];
+  for (const [over, why] of cases) {
+    const result = await review(over);
+    assert.equal(result.verdict, "needs discussion", String(why));
+    assert.match(result.refused.join("\n"), why);
+    const text = fs.readFileSync(result.file, "utf8");
+    assert.match(text, /\*\*Verdict:\*\* needs discussion/);
+    assert.match(text, why);
+  }
+  assert.match((await review({}, "PR 40")).refused.join(), /not found on origin/);
+  sh(`${api}.origin`, "update-ref", "refs/pull/41/head", main);
+  assert.equal((await review({}, "pull request 41")).verdict, "needs discussion");
+  assert.equal((await review({ head: main }, "PR #41")).verdict, "approve");
 });
 
 test("review writes its verdict to the pack and leaves the repo clean", async () => {
@@ -166,4 +229,20 @@ test("drift asks once about something new, and explains it when told to", async 
   assert.match(calls[0]!.brief, /contract api:a\.py drifted/);
   assert.equal(asked.length, 1);
   assert.match((await start("kk-drift", { scheduledAt: "later" })).skip, /nothing new/);
+});
+
+test("drift that comes back is asked about again, and what is left is not", async () => {
+  const pin = (file: string) => ({ repo: "api", ref: "HEAD", file, pinned_blob: "beef" });
+  const drift = (...files: string[]) => {
+    write(pack, { "contracts/manifest.json": { watched_files: files.map(pin) } });
+    return start("kk-drift", { scheduledAt: "now" });
+  };
+  answer = "Leave it";
+  await drift();
+  await drift("a.py", "gone.py");
+  assert.equal(asked.length, 1);
+  assert.match((await drift("a.py")).skip, /nothing new/);
+  assert.match((await drift()).skip, /nothing drifted/);
+  assert.match((await drift("a.py")).stop, /left/);
+  assert.equal(asked.length, 2);
 });

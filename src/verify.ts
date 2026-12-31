@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import { checkAllParity, checkPins, describePin } from "./contracts.ts";
-import { type Changed, changedFiles, changes, cleanEnv, git, repoStatus, sha256File } from "./git.ts";
+import { type Changed, changedFiles, changes, cleanEnv, editedFiles, git, repoStatus, sha256File } from "./git.ts";
 import { checkPollution } from "./pollution.ts";
 import { readTarget } from "./preflight.ts";
 import type { CheckConfig, Pack, Repo, Result } from "./types.ts";
@@ -183,7 +183,34 @@ const namesOneOf = (line: string, files: string[], subdir: string, cwd: string):
   );
 };
 
-/** What changed is only worked out, and can only fail, for a repo with a check that asks. */
+const JUDGES = [
+  // Tests and what they compare with.
+  /(^|\/)(tests?|specs?|e2e|__tests__|__snapshots__)\//i,
+  /(^|\/)(test_[^/]*|conftest\.py|[^/]*[._-](test|spec)s?\.[^/]+)$/i,
+  /(^|\/)[^/]*Tests?\.(java|kt|cs|php|swift|scala)$/,
+  // What CI runs.
+  /^\.github\/(workflows|actions)\//,
+  /(^|\/)(\.gitlab-ci\.yml|\.circleci\/.*|Jenkinsfile|azure-pipelines\.yml|bitbucket-pipelines\.yml)$/,
+  // Where commands and the strictness of tools are set.
+  /(^|\/)(package\.json|Makefile|justfile|Taskfile\.ya?ml|tox\.ini|noxfile\.py|pytest\.ini|setup\.cfg|pyproject\.toml|ruff\.toml|mypy\.ini|biome\.jsonc?|tsconfig[^/]*\.json)$/,
+  /(^|\/)(\.?(eslint|jest|vitest|playwright|cypress)[^/]*(rc|config)[^/]*)$/,
+];
+
+/**
+ * The edited files that decide what a pass means: tests, CI, tool settings, and any file a check
+ * names. New files are not among them: they can add a test, not weaken one.
+ */
+const judgesAmong = (edited: string[], repo: Repo, checks: Check[]): string[] => {
+  const named = new Set(
+    checks
+      .flatMap((check) => [...check.run.split(/[\s'"`=;|&()<>]+/), check.expect_stdout_file ?? ""])
+      .filter(Boolean)
+      .map((word) => path.posix.normalize(path.posix.join(repo.config.subdir ?? ".", word))),
+  );
+  return edited.filter((file) => named.has(file) || JUDGES.some((pattern) => pattern.test(file)));
+};
+
+/** What changed can only hold up a repo with a check that asks. */
 const asksWhatChanged = (check: Check, fast: boolean): boolean =>
   check.mode !== (fast ? "full" : "fast") &&
   (check.when !== undefined || check.fail_on === "changed-files" || /\{files\}|\{base_ref\}/.test(check.run));
@@ -224,13 +251,15 @@ const runCheck = async (
 
   if (ran.timedOut) return failed(`stopped after ${timeout}s`);
   if (ran.code !== 0) {
-    if (check.fail_on === "changed-files" && ran.code !== null) {
+    // The shell could not start the tool, so it found nothing because it never looked.
+    const started = ran.code !== 126 && ran.code !== 127;
+    if (started && check.fail_on === "changed-files" && ran.code !== null) {
       if (ran.cut) return failed(`exit ${ran.code}, with more output than could be searched`);
       const own = stripAnsi(ran.output).split("\n").filter((line) => namesOneOf(line, files, subdir, cwd));
       if (own.length > 0) return failed(`${plural(own.length, "problem")} in changed files`, own.slice(0, DIGEST_LINES));
       return result("warn", `exit ${ran.code}, but nothing in the changed files`, digestOf(ran.output).slice(-5), seconds);
     }
-    return failed(ran.code === 127 ? "command not found" : `exit ${ran.code ?? "unknown"}`);
+    return failed(ran.code === 127 ? "command not found" : ran.code === 126 ? "command cannot be run" : `exit ${ran.code ?? "unknown"}`);
   }
   if (check.expect_stdout_file) {
     const wanted = readText(resolveInside(cwd, check.expect_stdout_file));
@@ -327,7 +356,9 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   }
 
   const results: CheckResult[] = [];
-  const revisions: { repo: string; path: string; head: string; uncommitted: number }[] = [];
+  /** `changed` counts files that differ from the default branch, null when that is unknown. */
+  const revisions: { repo: string; path: string; head: string; uncommitted: number; changed: number | null }[] = [];
+  const judges: { repo: string; files: string[] }[] = [];
   // All of it before the first command runs: a check may well write into another repo.
   // With --expect-clean that goes for every repo of the pack, verified or not.
   const others = options.expectClean ? pack.repos.filter((repo) => repo.exists && !repos.includes(repo)) : [];
@@ -336,8 +367,13 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
     await Promise.all(
       repos.filter((repo) => repo.exists).map(async (repo) => {
         const checks = checksOf(repo);
-        const changed = checks.some((check) => asksWhatChanged(check, fast)) ? await changedFiles(repo.path) : NOTHING;
-        return [repo.id, { checks, changed, before: await snapshot(repo) }] as const;
+        const asks = checks.some((check) => asksWhatChanged(check, fast));
+        const changed = await changedFiles(repo.path).catch((error: unknown) => {
+          if (asks || !(error instanceof Refusal)) throw error;
+          return null;
+        });
+        const edited = await editedFiles(repo.path);
+        return [repo.id, { checks, asks, changed, edited, before: await snapshot(repo) }] as const;
       }),
     ),
   );
@@ -348,10 +384,10 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       say(`FAIL ${repo.id}: the repo is not on this machine`);
       continue;
     }
-    const { checks, before } = plan;
+    const { checks, before, edited } = plan;
     // An earlier repo's checks may have changed this one.
-    const changed = index > 0 && plan.changed !== NOTHING ? await changedFiles(repo.path) : plan.changed;
-    revisions.push({ repo: repo.id, path: repo.path, head: before.head, uncommitted: before.files.size });
+    const changed = index > 0 && plan.asks ? await changedFiles(repo.path) : (plan.changed ?? NOTHING);
+    revisions.push({ repo: repo.id, path: repo.path, head: before.head, uncommitted: before.files.size, changed: plan.changed?.touched.length ?? null });
     say(`${repo.id} @ ${before.head.slice(0, 12)}${before.files.size > 0 ? ` with ${plural(before.files.size, "uncommitted file")}` : ""} in ${tilde(repo.path)}`);
     if (checks.length === 0) {
       results.push({ repo: repo.id, name: "checks", state: "fail", detail: "none configured", digest: [], seconds: 0 });
@@ -363,6 +399,13 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
       results.push(result);
       say(`  ${result.state.toUpperCase()} ${result.name}${result.detail ? `: ${result.detail}` : ""}${result.seconds >= 1 ? ` (${result.seconds}s)` : ""}`);
       for (const line of result.digest) say(`    | ${line}`);
+    }
+    const files = judgesAmong(edited ?? [], repo, checks);
+    if (files.length > 0) {
+      judges.push({ repo: repo.id, files });
+      say(`  WARN this change edits what checks it, so read that part: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`);
+    } else if (edited === null) {
+      say("  WARN cannot tell whether this change edits its own checks: there is no shared history to compare with");
     }
   }
   for (const repo of [...repos, ...others]) {
@@ -395,15 +438,17 @@ export const verify = async (pack: Pack, options: VerifyOptions = {}): Promise<R
   const failures = results.filter((result) => result.state === "fail").length + unequal.length + pollution.length;
   const ran = results.filter((result) => result.state === "pass").length;
   const looked = (pack.clientClean ? pack.repos.filter((repo) => repo.exists).length : 0) + pins.length + parity.length - absent;
-  const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked : ran) === 0 ? "NOTHING RAN" : "PASS";
+  // Per repo: another repo's pass says nothing about one where every check was skipped.
+  const unproven = repos.map((repo) => repo.id).filter((id) => !results.some((result) => result.repo === id && (result.state === "pass" || result.state === "fail")));
+  const verdict: Verdict = failures > 0 ? "FAIL" : (options.cleanlinessOnly ? looked === 0 : unproven.length > 0) ? "NOTHING RAN" : "PASS";
   const skipped = results.filter((result) => result.state === "skip").length;
-  const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0);
+  const warned = results.filter((result) => result.state === "warn").length + drifted.length + (absent > 0 ? 1 : 0) + judges.length + [...plans.values()].filter((plan) => plan.edited === null && plan.checks.length > 0).length;
   say(
-    `${verdict}: ${options.cleanlinessOnly ? "cleanliness and contracts only, no repo checks" : `${ran} passed, ${failures} failed, ${warned} warned, ${skipped} skipped`}${verdict === "NOTHING RAN" ? ". This is not evidence that anything works" : ""}`,
+    `${verdict}: ${options.cleanlinessOnly ? "cleanliness and contracts only, no repo checks" : `${ran} passed, ${failures} failed, ${warned} warned, ${skipped} skipped`}${unproven.length > 0 ? `. No check passed for ${unproven.join(", ")}, so nothing shows it works` : verdict === "NOTHING RAN" ? ". This is not evidence that anything works" : ""}`,
   );
   return {
     code: verdict === "PASS" ? 0 : 1,
     text: lines.join("\n"),
-    data: { verdict, fast, revisions, checks: results, contracts: drifted, unchecked, parity: unequal, pollution },
+    data: { verdict, fast, revisions, checks: results, unproven, judges, contracts: drifted, unchecked, parity: unequal, pollution },
   };
 };

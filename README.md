@@ -88,6 +88,8 @@ A check is a command, or an object with `run` and any of these:
 
 `{base_ref}` is the remote's default branch.
 
+`kk verify` passes only if at least one check passed in every repo it covers. A tool that is not installed fails, `fail_on` or not. When a change edits existing tests, CI files, tool settings or a script that a check names, the verdict lists them as a `WARN`: a pass is worth less until someone has read that part.
+
 In the string form, a check's name decides when it runs. `build…`, `cdk_check…` and `e2e…` are left out of `--fast`. If there is a `test_changed` or `contract_test`, `--fast` runs that and a full run uses `test` or `test_all`.
 
 Three files are merged, later ones winning:
@@ -122,8 +124,8 @@ In a later file, `null` removes a check.
 
 - `kk setup --wire-t3` prints the command that adds a pack and its repos as one T3 project. Add `--apply` to run it.
 - `kk install-workflows` copies three durable workflows into `~/.t3/workflows`. They need Workflows turned on under Settings, Labs. `kk` never changes T3's settings.
-  - `kk-implement` builds one task in its own worktree, runs the real checks and sends failures back twice.
-  - `kk-review` reviews one change against the pack and saves the verdict in the pack.
+  - `kk-implement` builds one task in its own worktree, runs the real checks and sends failures back twice. It stops if nothing changed.
+  - `kk-review` reviews one change against the pack and saves the verdict in the pack. An approval counts only if it names the commit and every acceptance criterion holds.
   - `kk-drift` looks at every pack on weekday mornings and asks only when something new has drifted.
 - `kk mcp` serves preflight, recall, decide and verify over stdio, for clients without a shell. Agents with a shell should use the command: it costs fewer tokens.
 

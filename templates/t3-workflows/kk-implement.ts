@@ -22,13 +22,21 @@ const Built = Schema.Struct({
   summary: Schema.String,
   risks: Schema.Array(Schema.String),
 });
-const Checked = Schema.Struct({ verdict: Schema.String, path: Schema.String, failures: Schema.Array(Schema.String) });
+const Checked = Schema.Struct({
+  verdict: Schema.String,
+  path: Schema.String,
+  /** Null when there is no default branch to compare with. */
+  changed: Schema.NullOr(Schema.Number),
+  /** Tests, CI and settings the change edited: they decide what a pass is worth. */
+  editedChecks: Schema.Array(Schema.String),
+  failures: Schema.Array(Schema.String),
+});
 
 const FIXES = 2;
 
 workflow(
   "kk-implement",
-  { version: 1, payload: Payload },
+  { version: 2, payload: Payload },
   Effect.fn(function* (payload) {
     const { repo, task, folder, pack } = payload;
     yield* title(`${repo}: ${task}`);
@@ -62,9 +70,10 @@ workflow(
       ].join("\n"),
     });
 
+    let home: string | null = null;
     for (let round = 0; ; round++) {
       const { worktree } = built.value;
-      const checked = yield* step(
+      const checked: typeof Checked.Type = yield* step(
         `verify-${round}`,
         { returns: Checked },
         kk(worktree, ["verify", repo, ...packArgs(pack)], (data) => {
@@ -72,9 +81,13 @@ workflow(
           // Otherwise a wrong path would have the untouched main checkout pass in its place.
           if (path !== realpathSync(worktree)) throw new Error(`checked ${path}, but the work is in ${worktree}`);
           if (path === realpathSync(folder)) throw new Error("the agent worked in the main checkout, not in a worktree");
+          // The first worktree still holds the failure, and nobody would look there again.
+          if (home !== null && path !== home) throw new Error(`the fix was made in ${path}, but the work is in ${home}`);
           return {
             verdict: String(data.verdict),
             path,
+            changed: data.revisions[0].changed as number | null,
+            editedChecks: data.judges.flatMap((entry: any) => entry.files.map(String)) as string[],
             failures: [
               ...data.checks.filter((check: any) => check.state === "fail").map((check: any) => `${check.name}: ${check.detail}\n${check.digest.join("\n")}`),
               ...data.parity.map((copy: any) => `${copy.copy} ${copy.detail}`),
@@ -83,7 +96,10 @@ workflow(
           };
         }),
       );
-      if (checked.verdict === "PASS") return { ...built.value, thread: built.thread.threadId };
+      home = checked.path;
+      // The checks pass on an untouched checkout too.
+      if (checked.changed === 0) return yield* stop(`nothing changed in ${worktree}. The agent said: ${built.value.summary.slice(0, 400)}`);
+      if (checked.verdict === "PASS") return { ...built.value, editedChecks: checked.editedChecks, thread: built.thread.threadId };
       if (checked.verdict !== "FAIL") return yield* stop(`no check applied to the change in ${worktree}, so nothing shows it works`);
       if (round === FIXES) {
         return yield* stop(`still failing after ${FIXES} fixes, in ${worktree}: ${checked.failures.join("; ").slice(0, 600)}`);
@@ -92,7 +108,7 @@ workflow(
         thread: built.thread,
         timeout: "2 hours",
         returns: Built,
-        brief: `The repo's checks fail on your change. Fix the cause, not the check, then return the same fields again.\n\n${checked.failures.join("\n\n")}`,
+        brief: `The repo's checks fail on your change. Fix the cause, not the check, in the same worktree (${checked.path}), then return the same fields again.\n\n${checked.failures.join("\n\n")}`,
       });
     }
   }),

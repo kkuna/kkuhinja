@@ -2,7 +2,6 @@
 // recorded decision cites change? Asks only about something it has not asked about before.
 //
 //   t3 workflow start kk-drift --input '{"scheduledAt":"now"}'
-import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { kk } from "./kk-lib/kk.ts";
 
@@ -12,7 +11,7 @@ const Found = Schema.Struct({ pack: Schema.String, root: Schema.String, problems
 
 workflow(
   "kk-drift",
-  { version: 1, payload: Tick, triggers: [daily("09:00", { weekdays: [1, 2, 3, 4, 5] })] },
+  { version: 2, payload: Tick, triggers: [daily("09:00", { weekdays: [1, 2, 3, 4, 5] })] },
   Effect.fn(function* () {
     const packs = yield* step(
       "packs",
@@ -42,16 +41,18 @@ workflow(
       { concurrency: 3 },
     );
     const drifted = checked.filter((entry) => entry.problems.length > 0);
-    if (drifted.length === 0) return yield* skip("nothing drifted");
-
-    const digest = createHash("sha256").update(JSON.stringify(drifted)).digest("hex");
-    const seen = store.entry("kk/drift/asked", Schema.String);
+    const current = drifted.flatMap((entry) => entry.problems.map((problem) => `${entry.pack}: ${problem}`));
+    const seen = store.entry("kk/drift/seen", Schema.Array(Schema.String));
     const known = yield* step(
       "asked-before",
-      { returns: Schema.Boolean },
-      Effect.map(seen.get, (last) => Option.isSome(last) && last.value === digest),
+      { returns: Schema.Array(Schema.String) },
+      Effect.map(seen.get, (last) => (Option.isSome(last) ? last.value : [])),
     );
-    if (known) return yield* skip("nothing new since the last question");
+    // What was put right is forgotten, so that it is asked about if it drifts again.
+    const still = known.filter((problem) => current.includes(problem));
+    if (still.length < known.length) yield* step("forget", { returns: Schema.Void }, seen.set(still));
+    if (drifted.length === 0) return yield* skip("nothing drifted");
+    if (still.length === current.length) return yield* skip("nothing new since the last question");
 
     const count = drifted.reduce((sum, entry) => sum + entry.problems.length, 0);
     yield* title(`Drift: ${drifted.map((entry) => entry.pack).join(", ")}`);
@@ -61,7 +62,7 @@ workflow(
       data: drifted,
       timeout: "3 days",
     });
-    yield* step("remember", { returns: Schema.Void }, seen.set(digest));
+    yield* step("remember", { returns: Schema.Void }, seen.set(current));
     if (Option.isNone(answer) || answer.value.choice === "Leave it") return yield* stop("left as it is");
 
     const reports: { pack: string; report: string }[] = [];

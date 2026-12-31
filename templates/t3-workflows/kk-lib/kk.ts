@@ -31,4 +31,40 @@ export const kk = <A>(cwd: string, args: readonly string[], pick: (data: any) =>
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/** As in kk's src/git.ts: no prompts, no optional locks, and not the repo of a hook that is running. */
+const git = (cwd: string, args: readonly string[]): Promise<string | null> =>
+  new Promise((resolve) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_") || name.startsWith("GIT_CONFIG") || name.startsWith("GIT_SSH")));
+    execFile(
+      "git",
+      ["-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit", "-C", cwd, ...args],
+      { env: { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }, timeout: 30_000 },
+      (error, stdout) => resolve(error ? null : stdout.trim()),
+    ).stdin?.end();
+  });
+
+/** The full id of a commit this repo has, or null. */
+export const commitOf = async (repo: string, name: string): Promise<string | null> =>
+  name.trim() === "" ? null : git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${name.trim()}^{commit}`]);
+
+/**
+ * The commits a change's name can stand for: a pull request's head on the remote, or a branch,
+ * commit or range here and on origin. Empty when the words name none of these, and null when they
+ * name a pull request that origin does not show.
+ */
+export const headsOf = async (repo: string, change: string): Promise<string[] | null> => {
+  const text = change.trim();
+  const number = /^(?:pull request|merge request|pr|mr)?\s*[#!]?(\d{1,6})$/i.exec(text)?.[1] ?? /\/(?:pull|merge_requests)\/(\d+)\b/.exec(text)?.[1];
+  if (number) {
+    const listed = await git(repo, ["ls-remote", "origin", `refs/pull/${number}/head`, `refs/merge-requests/${number}/head`]);
+    return listed ? listed.split("\n").map((line) => line.split("\t")[0]!) : null;
+  }
+  const name = text.replace(/^(?:branch|commit|range)\s+/i, "");
+  if (/\s/.test(name)) return [];
+  const range = /^.*?\.{2,3}(.*)$/.exec(name);
+  const head = range ? range[1] || "HEAD" : name;
+  const found = await Promise.all([commitOf(repo, head), commitOf(repo, `origin/${head}`)]);
+  return [...new Set(found.filter((commit) => commit !== null))];
+};
+
 export const packArgs = (pack: string | undefined): string[] => (pack ? ["--pack", pack] : []);
